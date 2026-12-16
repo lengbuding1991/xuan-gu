@@ -715,7 +715,14 @@ dialog::backdrop { background: rgba(15,23,42,.4); }
   .topbar { height: auto; flex-wrap: wrap; padding: var(--sp-3); gap: var(--sp-2); }
   .crumb { display: none; }
   .search { order: 3; flex: 1 1 100%; max-width: none; }
-  .top-actions { margin-left: auto; gap: 6px; }
+  /* 五个操作按钮在窄屏上横向滚动，而不是把顶栏撑成两行再各自缩成图标（原来
+     「登录」和「更新基本面」会被挤到第二行，首屏被头部占满）。滚动区自带
+     -webkit-overflow-scrolling，手指横划即可够到最右边的「拉取最新版本」。 */
+  .top-actions { margin-left: auto; gap: 6px; flex-wrap: nowrap; min-width: 0;
+                 max-width: 100%; overflow-x: auto; scrollbar-width: none;
+                 -webkit-overflow-scrolling: touch; padding-bottom: 2px; }
+  .top-actions::-webkit-scrollbar { display: none; }
+  .top-actions .btn { flex: none; }
   .datechip { display: none; }
   .content { padding: 0 var(--sp-3) var(--sp-5); gap: var(--sp-4); }
   .hero { flex-direction: column; gap: var(--sp-4); }

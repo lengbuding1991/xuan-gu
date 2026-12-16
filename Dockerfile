@@ -1,7 +1,9 @@
 # 选股系统 —— 网页服务镜像（绿联 DH4300 Plus / ARM64）
 #
-# 只装 requirements-web.txt：网页 + 「更新股价」按钮需要的包。
-# 采集链路（akshare / pandas / cnequity / mini-racer）不在镜像里 —— 容器不跑回填。
+# 装两套依赖：
+#   1. requirements-web.txt —— 网页 + 「更新股价」按钮（duckdb/fastapi/...）
+#   2. requirements.txt 的采集部分 —— 「更新基本面」按钮要在容器里跑 cne backfill
+#      （akshare / cnequity / pandas / polars / mini-racer ...）
 #
 # 镜像由 GitHub Actions 构建（.github/workflows/docker.yml，ubuntu-24.04-arm
 # 原生 arm64），推到 ghcr.io/lengbuding1991/xuan-gu:latest，NAS 只拉不构建。
@@ -10,6 +12,12 @@
 # 本地想试可以（Mac 是 arm64，架构对得上）：
 #   docker build --build-arg XG_SHA=local --build-arg BUILD_DATE=local -t xuan-gu:latest .
 # 注意 base 镜像必须能拉到，docker.io 在国内常超时。
+#
+# ⚠️ 采集依赖里 mini-racer 带原生二进制，arm64 wheel 已在 PyPI 查证存在
+# （manylinux_2_27_aarch64），用 python:3.12-slim-bookworm（glibc 2.36）能装。
+# 若某天 PyPI 上该 wheel 消失导致构建失败，退路是只装 cnequity+akshare 的
+# 纯 Python 依赖、把 mini-racer 从 requirements 里摘掉（akshare 只在很少几个
+# 接口用到页面内 JS，本项目抓财报/分红/股本/股东户数不走那条路）。
 
 FROM python:3.12-slim-bookworm
 
@@ -37,18 +45,27 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends tzdata \
     && rm -rf /var/lib/apt/lists/*
 
-# 全部 15 个依赖在 PyPI 上都有 linux-aarch64 wheel（实测查过），
-# 所以不需要 gcc / build-essential。
 WORKDIR /app
 
+# 网页依赖先装（层缓存命中率高，改采集代码不用重装网页包）。
 COPY requirements-web.txt ./
 RUN pip install --no-cache-dir -r requirements-web.txt
 
-# 只拷代码。data/ 靠 compose 的 volume 挂进来（1.6 GB，不进镜像）。
-# 不拷 configs/：web/ 和 scripts/*.py 里没有任何代码读它（只有 cne 命令行用），
-# 容器里不跑回填。
-COPY web/ ./web/
+# 采集依赖：cnequity / akshare / pandas / polars / mini-racer 全在这一份里。
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+
+# cnequity 0.27.0 的 SetupCmd3 握手会把会话标成「无行情权限」，导致 K 线取不到。
+# scripts/patch_cnequity.py 幂等地把它注释掉（升级 cnequity 后要重跑，这里在构建时跑）。
 COPY scripts/ ./scripts/
+RUN python scripts/patch_cnequity.py
+
+# 湖的采集配置：data.root 会被 scripts/refresh_fundamentals.py 在运行时
+# 强制改成 /app/data/cnequity-demo（和 compose 挂进来的卷一致），文件里写死的
+# Mac 路径不影响容器。
+COPY configs/ ./configs/
+
+COPY web/ ./web/
 COPY docker-entrypoint.sh /usr/local/bin/
 
 RUN chmod 755 /usr/local/bin/docker-entrypoint.sh

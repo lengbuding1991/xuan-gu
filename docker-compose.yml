@@ -64,6 +64,15 @@ services:
       # ⚠️ 改这里要在 NAS 图形界面重新部署一次 xuan-gu 项目才生效。
       - WATCHTOWER_URL=http://watchtower:8080
       - WATCHTOWER_TOKEN=GCoYJ99nBwOldp1TWmAm59ZZTlurLcm4
+      # ── 管理员登录 ──────────────────────────────────────────────────
+      # 网站公开，但「更新股价 / 更新基本面 / 刷新快照 / 拉取最新版本」
+      # 四个写操作要登录。账号密码不写在 compose 里：
+      #   XG_ADMINS 只放 PBKDF2 哈希（sha256 / 200000 轮），salt 用下面的
+      #   XG_AUTH_SALT。明文密码只在生成时给用户看一次，不进任何配置。
+      # 没配这三行时 auth 自动关闭（本机开发用，所有按钮照常可点）。
+      - XG_SESSION_SECRET=TfblpCEopzlqDzGn1lIb97j0z-BoN4DF3j3ygIdhKrI
+      - XG_AUTH_SALT=09146bc253e01f865932940c7c60b90d
+      - XG_ADMINS=admin:ba45a0890b81b693d470dd4c69aef2db52e56f5ce1cc5f033514ca4b04266fc3
       # 版本标记走镜像里的 /app/VERSION 文件，**不要**在这里加 XG_SHA / BUILD_DATE：
       # 图形界面手工加的同名环境变量会盖掉镜像 ENV，/api/health 报的版本就和
       # 实际跑的代码不是一份了（app.py 里刻意只读文件不读环境变量，所以加了也没用，

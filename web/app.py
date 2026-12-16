@@ -13,6 +13,8 @@ from __future__ import annotations
 
 import csv
 import datetime as _dt
+import hashlib
+import hmac
 import io
 import json
 import logging
@@ -27,7 +29,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -42,6 +44,7 @@ for _p in (str(HERE), str(ROOT)):
     if _p not in sys.path:
         sys.path.insert(0, _p)
 
+import auth as AUTH  # noqa: E402
 import fields as F  # noqa: E402
 from detail import DetailStore, normalize_symbol, realtime  # noqa: E402
 from progress import progress  # noqa: E402
@@ -67,6 +70,9 @@ SYNC_STATE = ROOT / "data/ext/logs/price-sync.json"
 # 第 2 步「补尾巴」（scripts/build_tail.py）的进度。历史 K 线一律用湖的
 # daily_bars_adj.qfq_*，所以不再有独立的日 K 线同步，也就没有 kline-sync.json。
 TAIL_STATE = ROOT / "data/ext/logs/tail-sync.json"
+# 「更新基本面数据」按钮：低频数据（财报/分红/股本/股东户数）的后台任务
+FUND_SCRIPT = ROOT / "scripts/refresh_fundamentals.py"
+FUND_STATE = ROOT / "data/ext/logs/fundamentals-sync.json"
 
 store = SnapshotStore(LAKE_DB, OUT_DIR)
 # 详情页用同一个湖和同一个快照目录：详情页上的关键指标必须和列表页/漏斗页同源，
@@ -206,9 +212,45 @@ def api_health() -> dict:
     }
 
 
+# ── 登录：读操作公开，只有更新按钮要登录 ─────────────────────────────
+class LoginRequest(BaseModel):
+    username: str
+    password: str
+
+
+@app.get("/api/auth/session")
+def api_auth_session(request: Request) -> dict:
+    """前端启动时问一句：当前是否已登录。读操作不依赖这个结果。"""
+    return AUTH.session_info(request)
+
+
+@app.post("/api/auth/login")
+def api_auth_login(req: LoginRequest, request: Request, response: Response) -> dict:
+    pair = AUTH.login(req.username.strip(), req.password)
+    if not pair:
+        raise HTTPException(status_code=401, detail="用户名或密码不正确")
+    value, max_age = pair
+    # 公网走 Cloudflare 隧道 —— 浏览器看到的是 HTTPS，但回源到容器是 HTTP。
+    # X-Forwarded-Proto 由 CF 设置，有它就给 Secure（HTTP 本地开发时不会带）。
+    secure = request.headers.get("x-forwarded-proto", "").lower() == "https"
+    response.set_cookie(
+        AUTH.COOKIE_NAME, value, max_age=max_age, httponly=True,
+        samesite="lax", secure=secure, path="/",
+    )
+    return {"ok": True, "user": req.username.strip()}
+
+
+@app.post("/api/auth/logout")
+def api_auth_logout(response: Response) -> dict:
+    response.delete_cookie(AUTH.COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
 @app.post("/api/update")
-def api_update() -> dict:
+def api_update(request: Request) -> dict:
     """通知 watchtower 立刻拉最新镜像并重建容器。
+
+    ⚠️ 公开部署：这个接口会重建容器，必须登录才能调用。
 
     两个必须记住的坑（见 NAS同步GitHub链路.md §3）：
     1. 不能 fire-and-forget —— 路由一返回，框架就把请求上下文拆了，没建立连接
@@ -217,6 +259,7 @@ def api_update() -> dict:
        发请求的这个容器自己杀掉 —— 连接中断是预期行为）。
     2. 不能在持有响应/锁的时候同步等它 —— 那会把自己卡死。
     """
+    AUTH.require_admin(request)
     global _update_last_triggered
     if not WATCHTOWER_TOKEN:
         return SafeJSON(
@@ -357,8 +400,9 @@ def api_values(field: str = Query(...), limit: int = Query(300, ge=1, le=1000)) 
 
 
 @app.post("/api/refresh")
-def api_refresh(req: RefreshRequest) -> dict:
+def api_refresh(req: RefreshRequest, request: Request) -> dict:
     """重建快照。date 缺省 = 用湖里最新交易日。"""
+    AUTH.require_admin(request)
     if _refresh_lock.locked():
         raise HTTPException(status_code=409, detail="正在刷新快照，请稍候")
     # 「更新股价」的第三步也会重建快照。它是另一个进程，_refresh_lock 管不住它；
@@ -459,6 +503,19 @@ def _effective_sync_state(st: dict) -> str:
     return state
 
 
+def _write_json_state(path: Path, **kw) -> None:
+    """通用的状态文件写入（原子替换）。"""
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        cur = _read_json(path, state_file=True)
+        cur.update(kw)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(cur, ensure_ascii=False, indent=2), "utf-8")
+        os.replace(tmp, path)
+    except Exception:
+        pass
+
+
 def _write_sync_state(**kw) -> None:
     """父进程先把 running 落盘，堵住「Popen 返回 → 子进程写状态」之间的窗口。
 
@@ -544,8 +601,9 @@ def _ext_stats_uncached() -> dict:
 
 
 @app.post("/api/sync-quotes")
-def api_sync_quotes() -> dict:
+def api_sync_quotes(request: Request) -> dict:
     """拉起一次股价同步。立刻返回，进度看 GET /api/sync-status。"""
+    AUTH.require_admin(request)
     raw = _read_json(SYNC_STATE, state_file=True)
     state = _effective_sync_state(raw)
     # 只有真正在跑（未超时）才拒绝；卡死超时 / 状态文件读不出来都降级成 stale，
@@ -617,6 +675,70 @@ def api_sync_status() -> dict:
             "gap": tl.get("gap") or [],
         },
         "tables": stats,
+    }
+
+
+# ── 更新基本面数据（低频：财报/分红/股本/股东户数）────────────────────
+_fund_lock = threading.Lock()
+_FUND_STALE_AFTER_S = 30 * 60  # 四个 cne backfill 可能跑很久；超过 30 分钟才判卡死
+
+
+def _fund_effective(st: dict) -> str:
+    state = st.get("state") or "idle"
+    if state not in ("running", "unknown"):
+        return state
+    started = _parse_started_at(st.get("started_at"))
+    if started is None or time.time() - started > _FUND_STALE_AFTER_S:
+        return "stale"
+    return state
+
+
+@app.post("/api/fundamentals-sync")
+def api_fundamentals_sync(request: Request) -> dict:
+    AUTH.require_admin(request)
+    raw = _read_json(FUND_STATE, state_file=True)
+    if _fund_effective(raw) == "running":
+        raise HTTPException(status_code=409, detail="正在更新基本面数据，请等它跑完")
+    if not FUND_SCRIPT.exists():
+        raise HTTPException(status_code=500, detail=f"更新脚本不在：{FUND_SCRIPT}")
+    if _fund_lock.locked():
+        raise HTTPException(status_code=409, detail="正在更新基本面数据，请等它跑完")
+    with _fund_lock:
+        _write_json_state(FUND_STATE, state="running", stage=None, stage_index=None,
+                          started_at=_dt.datetime.now().isoformat(timespec="seconds"),
+                          message="已拉起基本面更新")
+        try:
+            subprocess.Popen(
+                [sys.executable, str(FUND_SCRIPT)], cwd=str(ROOT),
+                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except Exception as e:
+            _write_json_state(FUND_STATE, state="failed", message=f"拉起失败：{e}")
+            raise HTTPException(status_code=500, detail=f"拉起失败：{e}") from None
+    return {"ok": True, "started": True,
+            "hint": "依次更新财报、分红、股本、股东户数，再刷新湖视图和快照"}
+
+
+@app.get("/api/fundamentals-status")
+def api_fundamentals_status() -> dict:
+    # 状态文件不存在 = 从未更新过，报 idle（不是 stale）；只有文件存在但读不出来
+    # 才按 unknown/stale 处理，避免第一次打开页面就显示「上次被中断」。
+    st = _read_json(FUND_STATE, state_file=FUND_STATE.exists())
+    state = _fund_effective(st)
+    return {
+        "state": state,
+        "stage": st.get("stage"),
+        "stage_index": st.get("stage_index"),
+        "stages": st.get("stages") or [],
+        "completed": st.get("completed") or [],
+        "started_at": st.get("started_at"),
+        "finished_at": st.get("finished_at"),
+        "elapsed_s": st.get("elapsed_s"),
+        "from_date": st.get("from_date"),
+        "message": st.get("message"),
+        "error": st.get("error"),
+        "last_success": st.get("last_success"),
     }
 
 

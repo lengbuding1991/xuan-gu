@@ -125,6 +125,13 @@
 .sync-bar i { display: block; height: 100%; width: 0; background: var(--primary); transition: width var(--dur) var(--ease); }
 .sync-foot { margin-top: var(--sp-2); min-height: 16px; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
 .sync-foot.err { color: var(--danger); }
+
+/* ── 登录弹窗 ─────────────────────────────────────────────────────── */
+.login-hint { margin: 0 0 var(--sp-4); font-size: 13px; line-height: 1.7; color: var(--text-3); }
+.login-row { display: flex; align-items: center; gap: var(--sp-3); margin-bottom: var(--sp-3); font-size: 13px; }
+.login-row span { flex: none; width: 56px; color: var(--text-2); }
+.login-row input { flex: 1; min-width: 0; }
+.login-err { margin-top: var(--sp-2); font-size: 12px; color: var(--danger); }
 </style>
 </head>
 <body>
@@ -197,6 +204,14 @@
           <svg class="ic ic-sm" data-ic="calendar" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
           <span id="dateText">—</span>
         </span>
+        <button class="btn" id="btnFundamentals" title="更新财报、分红、股本、股东户数等低频数据，更新完自动刷新快照（需登录）">
+          <svg class="ic ic-sm" data-ic="trend" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+          <span id="btnFundLabel">更新基本面</span>
+        </button>
+        <button class="btn" id="btnLogin" title="登录后可使用更新按钮">
+          <svg class="ic ic-sm" data-ic="user" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+          <span id="btnLoginLabel">登录</span>
+        </button>
         <button class="btn" id="btnRefresh" title="用湖里的最新数据重算一遍快照">
           <svg class="ic ic-sm" data-ic="refresh" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
           刷新快照
@@ -331,6 +346,28 @@
   </div>
 </dialog>
 
+<!-- 登录弹窗：只有更新按钮需要登录，读操作完全公开 -->
+<dialog id="loginDialog" aria-label="登录">
+  <form method="dialog" id="loginForm">
+    <div class="dlg-head">
+      <h3>管理员登录</h3>
+      <button class="chip" type="button" id="btnLoginClose" aria-label="关闭">
+        <svg class="ic ic-sm" data-ic="x" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+      </button>
+    </div>
+    <div class="dlg-body">
+      <p class="login-hint">仅更新数据需要登录；筛选、查看、导出对所有人开放。</p>
+      <label class="login-row"><span>用户名</span><input id="loginUser" autocomplete="username" required></label>
+      <label class="login-row"><span>密码</span><input id="loginPass" type="password" autocomplete="current-password" required></label>
+      <div class="login-err" id="loginErr" hidden></div>
+    </div>
+    <div class="dlg-foot">
+      <button class="btn btn-ghost" type="button" id="btnLoginCancel">取消</button>
+      <button class="btn btn-mint" type="submit" id="btnLoginOk">登录</button>
+    </div>
+  </form>
+</dialog>
+
 <div class="sync" id="syncPanel" hidden>
   <div class="sync-head">
     <span class="sync-dot" id="syncDot"></span>
@@ -360,6 +397,7 @@ const S = {
   universe: 0, total: 0, rows: [],
   snapDate: "",
   errors: {},           // 条件序号 -> 报错文本
+  auth: { enabled: true, authenticated: false, user: "" },  // 读操作永远公开
 };
 
 /* $ / esc / isNil / fmtNum / icon 都在 /static/app.js 里，三页共用一份 */
@@ -947,6 +985,148 @@ $("btnExport").addEventListener("click", async () => {
   }
 });
 
+/* ══ 登录：读操作公开，只有更新按钮需要登录 ═════════════════════════ */
+const UPDATE_BTNS = ["btnRefresh", "btnSync", "btnFundamentals", "btnDeploy"];
+function applyAuth(info) {
+  S.auth = info;
+  const on = !!info.authenticated;
+  $("btnLoginLabel").textContent = on ? (info.user || "已登录") : "登录";
+  // 没配账号（本机开发）时 auth.enabled=false，按钮照常可点
+  for (const id of UPDATE_BTNS) {
+    const b = $(id);
+    if (!b) continue;
+    // 第一次调用时把 HTML 里写的原始 title 存下来，登录后要还原，
+    // 否则「请先登录…」会一直挂着（登录弹窗是同一页面里完成的，不会整页刷新）
+    if (!b.dataset.baseTitle) b.dataset.baseTitle = b.title || "";
+    b.dataset.authRequired = "1";
+    b.title = on || !info.enabled ? b.dataset.baseTitle : "请先登录后再更新数据";
+  }
+  if (!on && info.enabled) {
+    // 只锁住还没在跑的按钮；正在跑的同步由它自己的轮询管
+    for (const id of UPDATE_BTNS) {
+      const b = $(id);
+      if (b && !b.dataset.running) b.disabled = true;
+    }
+  } else {
+    for (const id of UPDATE_BTNS) {
+      const b = $(id);
+      if (b && !b.dataset.running) b.disabled = false;
+    }
+  }
+}
+async function loadAuth() {
+  try { applyAuth(await api("/api/auth/session")); }
+  catch (_) { /* 读不到登录态就按未登录处理，不阻断页面 */ }
+}
+$("btnLogin").addEventListener("click", () => {
+  if (S.auth.authenticated) {
+    api("/api/auth/logout", { method: "POST", body: "{}" })
+      .then(() => { $("banner").hidden = false; $("banner").textContent = "已退出登录"; })
+      .catch((e) => { $("banner").hidden = false; $("banner").textContent = "退出失败：" + e.message; });
+    loadAuth();
+    return;
+  }
+  $("loginErr").hidden = true;
+  $("loginForm").reset();
+  $("loginDialog").showModal();
+  setTimeout(() => $("loginUser").focus(), 50);
+});
+$("btnLoginClose").addEventListener("click", () => $("loginDialog").close());
+$("btnLoginCancel").addEventListener("click", () => $("loginDialog").close());
+$("loginForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const err = $("loginErr");
+  err.hidden = true;
+  $("btnLoginOk").disabled = true;
+  try {
+    await api("/api/auth/login", {
+      method: "POST",
+      body: JSON.stringify({ username: $("loginUser").value, password: $("loginPass").value }),
+    });
+    $("loginDialog").close();
+    $("banner").hidden = false;
+    $("banner").textContent = "登录成功，现在可以使用更新按钮了";
+    await loadAuth();
+  } catch (ex) {
+    err.hidden = false;
+    err.textContent = ex.message;
+  } finally {
+    $("btnLoginOk").disabled = false;
+  }
+});
+
+/* ══ 更新基本面数据（财报/分红/股本/股东户数）═══════════════════════ */
+const FUND_STEPS = [
+  { key: "financial_statement_items", label: "财报" },
+  { key: "corporate_actions", label: "分红送转" },
+  { key: "share_structure", label: "股本结构" },
+  { key: "shareholder_counts", label: "股东户数" },
+  { key: "views", label: "刷新湖视图" },
+  { key: "snapshot", label: "重建快照" },
+];
+let fundTimer = null;
+function renderFund(st) {
+  $("syncPanel").hidden = false;
+  $("syncTitle").textContent = "更新基本面数据";
+  const state = st.state || "idle";
+  const idx = state === "stale" ? -1 : (st.stage_index ?? -1);
+  const dot = $("syncDot");
+  dot.className = "sync-dot" + (state === "running" ? " run"
+    : state === "done" ? " ok" : (state === "failed" || state === "stale") ? " err" : "");
+  const done = st.completed || [];
+  $("syncSteps").innerHTML = FUND_STEPS.map((s, i) => {
+    const fin = state === "done" || done.includes(s.key);
+    return '<li class="' + (fin ? "done" : (i === idx ? "on" : "")) + '"><span class="n">'
+      + (fin ? "✓" : i + 1) + '</span><span class="t">' + s.label + "</span></li>";
+  }).join("");
+  $("syncBarFill").style.width = (state === "done" ? 100
+    : state === "running" ? Math.max(2, Math.round((done.length / FUND_STAGES) * 100)) : 0) + "%";
+  const foot = $("syncFoot");
+  foot.className = "sync-foot" + (state === "failed" ? " err" : "");
+  foot.textContent = st.error || st.message || "";
+}
+const FUND_STAGES = FUND_STEPS.length;
+async function pollFund() {
+  let st;
+  try { st = await api("/api/fundamentals-status"); }
+  catch (e) { $("syncFoot").className = "sync-foot err"; $("syncFoot").textContent = "读进度失败：" + e.message; return; }
+  renderFund(st);
+  if (st.state !== "done" && st.state !== "failed" && st.state !== "stale") return;
+  clearInterval(fundTimer);
+  fundTimer = null;
+  $("btnFundamentals").dataset.running = "";
+  $("btnFundamentals").disabled = !S.auth.authenticated && S.auth.enabled;
+  if (st.state === "done") {
+    try {
+      applyOverview(await api("/api/overview"));
+      await refresh();
+      loadFunnel();
+    } catch (e) { $("syncFoot").className = "sync-foot err"; $("syncFoot").textContent = "数据已更新，但刷新页面失败：" + e.message; }
+  }
+}
+$("btnFundamentals").addEventListener("click", async () => {
+  if (!S.auth.authenticated && S.auth.enabled) { $("btnLogin").click(); return; }
+  const b = $("btnFundamentals");
+  b.disabled = true;
+  b.dataset.running = "1";
+  try {
+    await api("/api/fundamentals-sync", { method: "POST", body: "{}" });
+  } catch (e) {
+    delete b.dataset.running;
+    b.disabled = false;
+    $("syncPanel").hidden = false;
+    $("syncDot").className = "sync-dot err";
+    $("syncSteps").innerHTML = "";
+    $("syncFoot").className = "sync-foot err";
+    $("syncFoot").textContent = e.message;
+    return;
+  }
+  renderFund({ state: "running", stage_index: 0, completed: [], message: "已启动…" });
+  clearInterval(fundTimer);
+  fundTimer = setInterval(pollFund, 2000);
+  pollFund();
+});
+
 $("btnRefresh").addEventListener("click", async () => {
   const b = $("btnRefresh");
   b.disabled = true;
@@ -1156,6 +1336,7 @@ $("btnDeploy").addEventListener("click", async () => {
 api("/api/sync-status").then((st) => {
   if (st.state === "running") {
     $("btnSync").disabled = true;
+    $("btnSync").dataset.running = "1";
     renderSync(st);
     syncTimer = setInterval(pollSync, 2000);
   } else if (st.state === "stale") {
@@ -1163,6 +1344,17 @@ api("/api/sync-status").then((st) => {
     renderSync(st);
   }
 }).catch(() => {});
+api("/api/fundamentals-status").then((st) => {
+  if (st.state === "running") {
+    $("btnFundamentals").disabled = true;
+    $("btnFundamentals").dataset.running = "1";
+    renderFund(st);
+    fundTimer = setInterval(pollFund, 2000);
+  }
+}).catch(() => {});
+
+/* 登录态最后拉：根据结果锁/放开所有更新按钮（正在跑的不动） */
+loadAuth();
 
 init().catch((e) => {
   $("banner").hidden = false;
