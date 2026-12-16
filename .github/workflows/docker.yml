@@ -1,0 +1,82 @@
+# 把代码打成 arm64 镜像，推到 GHCR，供 NAS 直接拉取。
+#
+# 为什么需要这个
+# ----------------
+# NAS（绿联 DH4300 Plus / UGOS Pro）只有图形界面，它的「项目」页面只会
+# `docker pull`，没有 `docker compose build`。所以在 GitHub 上把镜像预先构建好，
+# 让 NAS 那边只要「拉一个现成的镜像」就能跑。
+#
+# 为什么用 ubuntu-24.04-arm 而不是 QEMU
+# -------------------------------------
+# GitHub 有原生 arm64 runner，直接用，又快又没有模拟器的那堆坑
+# （个人网站那边踩过 QEMU 的 `qemu: uncaught target signal 4 (Illegal instruction)`）。
+# 这个镜像只是装 15 个纯 wheel 依赖，其实 QEMU 也能跑，但没必要给自己找麻烦。
+#
+# 整条链路的唯一事实源：人生规划仓库的 部署/NAS同步GitHub链路.md
+name: build-image
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+# 同一个分支上连推两次时，掐掉前一次（它反正会被覆盖）。
+concurrency:
+  group: build-image-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # 一个人可读的构建时间，写进镜像的 /app/VERSION。
+      # 判「到底更新上没有」看的就是它：容器起来后打 /api/health，
+      # 看到 build_date 变了就是真的换过镜像了。
+      # 用 sha 也能比，但 40 位十六进制肉眼没法确认。
+      - name: 生成构建时间
+        id: meta
+        run: echo "build_date=$(TZ=Asia/Shanghai date '+%Y-%m-%d %H:%M')" >> "$GITHUB_OUTPUT"
+
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ github.repository }}:latest
+            ghcr.io/${{ github.repository }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+          build-args: |
+            XG_SHA=${{ github.sha }}
+            BUILD_DATE=${{ steps.meta.outputs.build_date }}
+
+      # 清掉旧版本，只留最新 2 个。
+      # 每个版本是一份完整快照，堆多了以后翻起来很乱；
+      # latest 永远跟着最新那次构建，所以保留最新 2 个时 latest 必在内。
+      - name: 清理旧镜像版本（只留最新 2 个）
+        # 清理失败不该让整个构建显示红叉：镜像已经推上去了，只是没删成旧版本。
+        continue-on-error: true
+        uses: actions/delete-package-versions@v5
+        with:
+          package-name: xuan-gu
+          package-type: container
+          min-versions-to-keep: 2
+          token: ${{ secrets.PACKAGES_PAT || secrets.GITHUB_TOKEN }}

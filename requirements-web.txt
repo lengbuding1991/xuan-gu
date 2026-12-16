@@ -1,0 +1,30 @@
+# 容器镜像只装「网页 + 股价同步」真正 import 到的那几个包。
+#
+# 和 requirements.txt 的关系：requirements.txt 是本机 .venv 的完整锁版本
+# （含 akshare / pandas / cnequity 等采集链路），那些只在 scripts/fetch_ext.py、
+# fetch_dividend_bulk.py、fetch_repurchase.py、backfill_*.sh 里用到 —— 容器里
+# 不跑回填，用不到。少装这些，arm64 镜像能小一大圈，也避开了 mini-racer 这类
+# 带原生二进制的包。
+#
+# 页面上的「更新股价」按钮（scripts/sync_prices.py）只需要 duckdb + 标准库：
+# fetch_valuation_tencent.py / build_tail.py 都只用 urllib + duckdb。
+#
+# 版本号与 requirements.txt 第一组保持一致。
+
+duckdb==2.0.1
+fastapi==0.165.2
+pydantic==2.14.4
+uvicorn==0.56.0
+
+# 间接依赖（锁版本，方便复现）
+annotated-doc==0.0.7
+annotated-types==0.8.0
+anyio==4.16.0
+click==8.5.1
+h11==0.16.0
+idna==3.21
+opentelemetry-api==1.46.1
+pydantic_core==2.50.5
+starlette==1.10.0
+typing_extensions==4.16.0
+typing-inspection==0.4.5

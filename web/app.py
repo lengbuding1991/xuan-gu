@@ -147,6 +147,50 @@ class RefreshRequest(BaseModel):
 
 
 # ── 接口 ────────────────────────────────────────────────────────────
+# 镜像里的版本标记：Dockerfile 构建时把 commit sha 和构建时间写进 /app/VERSION
+# （两行：第 1 行 sha，第 2 行构建时间）。
+#
+# ⚠️ 故意不读环境变量。NAS 图形界面里手工加的同名环境变量会盖掉镜像 ENV，
+# 那时 /api/health 报的版本和容器里实际跑的就不是同一份了 —— 排查「到底更新
+# 没有」会被这个假版本带偏。文件在镜像里，谁也改不了。
+#
+# 没有这个文件（本地直接 uvicorn 启动）就报 dev / unknown，不算错。
+VERSION_FILE = Path(os.environ.get("XG_VERSION_FILE", ROOT / "VERSION"))
+
+
+def _read_version() -> dict:
+    try:
+        lines = VERSION_FILE.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return {"sha": "dev", "build_date": "unknown"}
+    sha = lines[0].strip() if len(lines) > 0 and lines[0].strip() else "dev"
+    build_date = lines[1].strip() if len(lines) > 1 and lines[1].strip() else "unknown"
+    return {"sha": sha, "build_date": build_date}
+
+
+@app.get("/api/health")
+def api_health() -> dict:
+    """健康检查 + 版本。Docker healthcheck 和「有没有真的更新上」都看这里。
+
+    刻意保持便宜：只读 data/screener/snapshot.json（几百字节），不碰湖、不碰 ext。
+    healthcheck 每 30 秒打一次，而扫湖的那句 max(trade_date) 要过 415 万行
+    （实测 46 ms 起步，写锁争用时能到几十秒），拿它当探针会把容器误判成 unhealthy。
+
+    ok 的判据是「快照在不在」，不是 HTTP 状态码 —— 快照缺失时照样返 200。
+    """
+    ver = _read_version()
+    meta = store.load_meta()
+    return {
+        "ok": meta is not None,
+        "ready": meta is not None,
+        "sha": ver["sha"],
+        "build_date": ver["build_date"],
+        "snapshot_date": meta["date"] if meta else None,
+        "snapshot_built_at": meta["built_at"] if meta else None,
+        "rows": meta["rows"] if meta else 0,
+    }
+
+
 @app.get("/api/fields")
 def api_fields() -> dict:
     """字段字典 + 默认列 + 运算符表。前端启动时拉一次。"""

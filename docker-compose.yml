@@ -1,0 +1,109 @@
+# 绿联 DH4300 Plus（UGOS Pro / ARM64）部署用 —— NAS 只拉镜像，不构建。
+#
+# 整条链路的唯一事实源：人生规划仓库的 部署/NAS同步GitHub链路.md
+#
+# 链路：本地 git push → GitHub Actions（ubuntu-24.04-arm）打 arm64 镜像
+#       → ghcr.io/lengbuding1991/xuan-gu:latest → NAS 上 watchtower 每天拉一次
+#       → Cloudflare 隧道把域名打到 NAS 的 8765 端口
+#
+# 首次部署（在 NAS 上做）：
+#   1. 建目录 /volume1/docker/xuan-gu，把 Mac 上的 data/ 完整拷进去
+#      —— 至少要有 data/cnequity-demo/{duckdb,lake}、data/ext、data/screener
+#   2. 把本文件放到 /volume1/docker/xuan-gu/docker-compose.yml
+#   3. Docker → 项目 → 创建 → 路径选 /volume1/docker/xuan-gu → 粘贴本文件 → 部署
+#   4. 访问 http://<NAS 的 IP>:8765/
+#
+# ⚠️ 镜像必须是 public。仓库 lengbuding1991/xuan-gu 是 private，但它的 GHCR 包
+# 要单独在网页上改成 public（头像 → Packages → xuan-gu → Package settings →
+# Change visibility）。private 包 NAS 匿名拉取会 401，而且 NAS 图形界面里
+# 没有地方配 registry 凭证。
+#
+# ⚠️ 别在 NAS 上 build。UGOS Pro 的图形界面只有「拉取/部署」，没有构建；
+# 镜像一律由 GitHub Actions 打（改代码 → push → Actions 自动重打）。
+#
+# 以后改了代码怎么更新：什么都不用做，watchtower 每天（POLL_INTERVAL=86400）
+# 自动拉 latest 并重建容器。注意 UGOS Pro 里对 xuan-gu 点「重启」**不会**更新 ——
+# 重启只是把现有容器停掉再起，不会重新拉镜像。要立刻更新得走 watchtower 的
+# HTTP API（见 NAS同步GitHub链路.md），或等第二天的自动轮询。
+
+services:
+  web:
+    image: ghcr.io/lengbuding1991/xuan-gu:latest
+    container_name: xuan-gu
+    restart: unless-stopped
+
+    # watchtower 只更新带这个标签的容器（全 NAS 只有一个 watchtower，
+    # 它开了 WATCHTOWER_LABEL_ENABLE=true，没标签的一律不动）。
+    labels:
+      - com.centurylinklabs.watchtower.enable=true
+
+    # 左边是 NAS 上的端口，右边是容器里的端口（容器里 uvicorn 绑 0.0.0.0:8765）。
+    # 要换端口只改左边，右边别动。
+    ports:
+      - "8765:8765"
+
+    # 只挂 data/：代码在镜像里，数据在 NAS 上。
+    # 换镜像不会覆盖数据，watchtower 重建容器也不用重拷 1.6 GB。
+    #
+    # ⚠️ 故意不挂 /etc/localtime。镜像里已经装了 tzdata 并设了 TZ=Asia/Shanghai
+    # （见 Dockerfile），不需要宿主机时区；而宿主机上那个文件万一不存在，
+    # Docker 会把它建成一个**目录**挂进去，libc 读时区直接读到一个目录，
+    # 表现是时间静默错乱。少一个挂载少一个坑。
+    volumes:
+      - ./data:/app/data
+
+    environment:
+      - TZ=Asia/Shanghai
+      # web/app.py 读的三个环境变量。缺了会走默认值（值和这里一致），
+      # 写出来是为了让 compose 自己把话说清楚。
+      - SCREENER_LAKE_DB=/app/data/cnequity-demo/duckdb/cnequity.duckdb
+      - SCREENER_OUT_DIR=/app/data/screener
+      - SCREENER_PORT=8765
+      # 版本标记走镜像里的 /app/VERSION 文件，**不要**在这里加 XG_SHA / BUILD_DATE：
+      # 图形界面手工加的同名环境变量会盖掉镜像 ENV，/api/health 报的版本就和
+      # 实际跑的代码不是一份了（app.py 里刻意只读文件不读环境变量，所以加了也没用，
+      # 但留在这里会让人以为它生效）。
+
+    # 8 GB 内存固定不可扩展。这个页面只是读快照 + 查 duckdb；
+    # 「更新股价」跑起来时更吃一点，但也就几十秒。
+    mem_limit: 1536m
+
+    # 健康检查打 /api/health：它只读 data/screener/snapshot.json（几百字节），
+    # 不碰湖、不碰 ext。扫湖的 /api/sync-status 要过 415 万行，别拿它当探针。
+    # ok 的判据是 ready=true —— 快照缺失时照样返 200，只看状态码会误判成健康。
+    # 首次启动如果 data/screener 漏了，entrypoint 会先跑一次同步，耗时不定，
+    # 所以 start_period 给到 5 分钟。
+    #
+    # ⚠️ healthcheck 本身不会重启容器（Docker 没有这个行为）。它只把状态标成
+    # unhealthy，方便你在 UGOS Pro 界面上看见。真要自动重启得另装 autoheal。
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,json,sys; d=json.load(urllib.request.urlopen('http://127.0.0.1:8765/api/health',timeout=20)); sys.exit(0 if d.get('ok') else 1)"
+      interval: 60s
+      timeout: 30s
+      retries: 3
+      start_period: 5m
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+    # 接外部网络 wt-net（watchtower 就在这个网络上）。
+    # ⚠️ 如果创建项目时报「network wt-net not found」，说明 NAS 上那个网络不叫
+    # 这个名字 —— 去 UGOS Pro 的 Docker → 网络 里看一眼实际名字，
+    # 把下面两处 wt-net / wtnet 一起改掉；或者直接删掉本段 networks（container
+    # 会走默认桥接网络，局域网访问和 watchtower 自动更新都不受影响，
+    # 只是以后加「点按钮立即更新」时得再接回来）。
+    networks:
+      - default
+      - wtnet
+
+networks:
+  wtnet:
+    external: true
+    name: wt-net

@@ -1,0 +1,34 @@
+# 镜像里只要代码。构建上下文里别的东西一律不送进去 ——
+# 省的不只是镜像体积，还有「data/ 里的行情数据被烤进镜像层」这个风险。
+#
+# 注意：data/ 靠 compose 的 volume 挂载（./data:/app/data），本来就不该进镜像。
+# 这里再显式排除一次，防止有人把 data/ 挪进构建上下文后误打包。
+
+.git/
+.gitignore
+
+# 数据与运行产物
+data/
+docs/
+.memsearch/
+.venv/
+tmp/
+/tmp/
+
+# 采集链路的产物（容器里不跑回填）
+*.log
+*.duckdb
+*.duckdb.wal
+*.parquet
+*.tar
+*.tar.gz
+
+# Python 缓存
+__pycache__/
+*.py[cod]
+*.pyc
+*.egg-info/
+.pytest_cache/
+
+# macOS
+.DS_Store

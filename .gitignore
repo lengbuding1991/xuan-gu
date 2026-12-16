@@ -43,3 +43,6 @@ docs/
 # 部署产物：镜像导出包（docker save 的 *.tar）
 *.tar
 *.tar.gz
+
+# 镜像里的版本标记（Dockerfile 构建时 RUN 生成，不进版本库）
+VERSION
