@@ -59,6 +59,11 @@ services:
       - SCREENER_LAKE_DB=/app/data/cnequity-demo/duckdb/cnequity.duckdb
       - SCREENER_OUT_DIR=/app/data/screener
       - SCREENER_PORT=8765
+      # 「拉取最新版本」按钮要调 watchtower：容器里解析 watchtower:8080（它在
+      # wt-net 上），令牌必须和 watchtower 项目的 WATCHTOWER_HTTP_API_TOKEN 一致。
+      # ⚠️ 改这里要在 NAS 图形界面重新部署一次 xuan-gu 项目才生效。
+      - WATCHTOWER_URL=http://watchtower:8080
+      - WATCHTOWER_TOKEN=GCoYJ99nBwOldp1TWmAm59ZZTlurLcm4
       # 版本标记走镜像里的 /app/VERSION 文件，**不要**在这里加 XG_SHA / BUILD_DATE：
       # 图形界面手工加的同名环境变量会盖掉镜像 ENV，/api/health 报的版本就和
       # 实际跑的代码不是一份了（app.py 里刻意只读文件不读环境变量，所以加了也没用，

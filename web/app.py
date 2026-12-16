@@ -15,8 +15,11 @@ import csv
 import datetime as _dt
 import io
 import json
+import logging
+import math
 import os
 import subprocess
+import urllib.request
 import sys
 import threading
 import time
@@ -28,6 +31,8 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
+
+logger = logging.getLogger("xg.update")
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parent
@@ -90,6 +95,16 @@ KEY_METRIC_FIELDS = [
 
 # 刷新快照是重活（几秒到几十秒），串行化，避免并发建快照互相覆盖
 _refresh_lock = threading.Lock()
+
+# 「拉取最新版本」按钮：让容器自己去叫 watchtower 拉新镜像。
+# ⚠️ 全 NAS 只有一个 watchtower，且 8080 只在 wt-net 里可达（不映射宿主机），
+# 所以必须从这个容器里发请求。WATCHTOWER_TOKEN 要和 watchtower 项目里的
+# WATCHTOWER_HTTP_API_TOKEN 完全一致 —— 不一致会静默 401（看着点了没触发）。
+WATCHTOWER_URL = os.environ.get("WATCHTOWER_URL", "http://watchtower:8080")
+WATCHTOWER_TOKEN = os.environ.get("WATCHTOWER_TOKEN", "")
+UPDATE_COOLDOWN_S = 20.0
+_update_last_triggered = 0.0
+_update_lock = threading.Lock()
 
 app = FastAPI(title="A股选股", docs_url="/api/docs", openapi_url="/api/openapi.json")
 
@@ -189,6 +204,50 @@ def api_health() -> dict:
         "snapshot_built_at": meta["built_at"] if meta else None,
         "rows": meta["rows"] if meta else 0,
     }
+
+
+@app.post("/api/update")
+def api_update() -> dict:
+    """通知 watchtower 立刻拉最新镜像并重建容器。
+
+    两个必须记住的坑（见 NAS同步GitHub链路.md §3）：
+    1. 不能 fire-and-forget —— 路由一返回，框架就把请求上下文拆了，没建立连接
+       的那次请求会被取消。必须在新线程里发，且**不设超时**（watchtower 的
+       /v1/update 同步阻塞，会一直拉到停旧容器起新容器，而「停旧容器」就是把
+       发请求的这个容器自己杀掉 —— 连接中断是预期行为）。
+    2. 不能在持有响应/锁的时候同步等它 —— 那会把自己卡死。
+    """
+    global _update_last_triggered
+    if not WATCHTOWER_TOKEN:
+        return SafeJSON(
+            {"ok": False, "detail": "这台机器没接 watchtower，拉取最新版本只在 NAS 上有效",
+             "message": "这台机器没接 watchtower，拉取最新版本只在 NAS 上有效"},
+            status_code=400,
+        )
+
+    now = time.monotonic()
+    with _update_lock:
+        left = UPDATE_COOLDOWN_S - (now - _update_last_triggered)
+        if left > 0:
+            return {"ok": True, "cooling": True,
+                    "message": f"刚刚已经触发过了（{math.ceil(left)} 秒后可再点）"}
+        _update_last_triggered = now
+
+    def _call_watchtower() -> None:
+        try:
+            req = urllib.request.Request(
+                f"{WATCHTOWER_URL}/v1/update", method="POST",
+                headers={"Authorization": f"Bearer {WATCHTOWER_TOKEN}"},
+            )
+            # 不设 timeout：watchtower 停旧容器时会杀掉这个请求，属正常。
+            with urllib.request.urlopen(req) as resp:
+                resp.read()
+        except Exception as exc:  # noqa: BLE001 - 连接被中断是预期，其余只记日志
+            logger.warning("watchtower update request ended: %s", exc)
+
+    threading.Thread(target=_call_watchtower, name="watchtower-update", daemon=True).start()
+    return {"ok": True,
+            "message": "已通知 watchtower，正在拉镜像；重建容器时页面会短暂断开，属正常"}
 
 
 @app.get("/api/fields")
@@ -305,8 +364,8 @@ def api_refresh(req: RefreshRequest) -> dict:
     # 「更新股价」的第三步也会重建快照。它是另一个进程，_refresh_lock 管不住它；
     # 两个 build() 同时跑虽然临时文件已经按 PID 隔开，但 meta/parquet 是
     # last-writer-wins，手动刷新的结果可能把同步刚建好的覆盖掉。
-    st = _read_json(SYNC_STATE, state_file=True)
-    if st.get("state") in ("running", "unknown"):
+    # 用 effective_sync_state：进程被中断、状态卡 running 超时后会判 stale 放行。
+    if _effective_sync_state(_read_json(SYNC_STATE, state_file=True)) == "running":
         raise HTTPException(
             status_code=409,
             detail="正在同步股价，同步结束时会自动重建快照，请等它跑完",
@@ -346,6 +405,58 @@ def _read_json(path: Path, *, state_file: bool = False) -> dict:
     if not isinstance(obj, dict):
         return {"state": "unknown", "message": f"状态文件不是对象：{path.name}"} if state_file else {}
     return obj
+
+
+# 超过这个时长还停在 running 就判「上次进程被中断，状态卡死」。
+# 正常三步：实时行情 ~27s + 补尾巴通常瞬间（最坏几分钟）+ 重建快照几十秒，
+# 合计 < 2 分钟；留 10 分钟余量，tail 用新浪逐票补最多 1900 根也不会误判。
+SYNC_STALE_AFTER_S = 10 * 60
+
+
+def _parse_started_at(value: Any) -> float | None:
+    """把状态文件里的 started_at 解析成 UTC epoch；解析不了返 None。
+
+    兼容三种写法：带 +00:00 的 UTC ISO、无时区的本地 ISO（当本地时间处理）、
+    以及纯 epoch 秒/毫秒。sync_prices.py 用本地时间无时区，app.py 父进程
+    之前用本地时间，历史文件里两种都可能有。
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, (int, float)):
+        ts = float(value)
+        return ts / 1000 if ts > 1e11 else ts
+    if not isinstance(value, str):
+        return None
+    try:
+        dt = _dt.datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except (ValueError, TypeError):
+        try:
+            return float(value)
+        except ValueError:
+            return None
+    if dt.tzinfo is None:
+        dt = dt.astimezone()  # 无时区当本地时间
+    return dt.timestamp()
+
+
+def _effective_sync_state(st: dict) -> str:
+    """返回对外可见的有效状态；卡死的 running / 读不出的 unknown 降级成 stale。
+
+    设计取舍：**不改磁盘上的状态文件** —— 判断放在读取侧，避免「修正」文件
+    时和还在跑的进程抢写。stale 是「上次状态不可信」，不是「确认失败」，
+    所以调用方拿到后应允许重新点击同步，但不能当作同步成功去刷新页面。
+    """
+    state = st.get("state") or "idle"
+    if state not in ("running", "unknown"):
+        return state
+    started = _parse_started_at(st.get("started_at"))
+    if started is None:
+        # 没有 started_at 就无法判断新旧。unknown（文件读不出/被手动删）一定
+        # 放行；running 但没有起始时间也视作卡死，否则又是死循环。
+        return "stale"
+    if time.time() - started > SYNC_STALE_AFTER_S:
+        return "stale"
+    return state
 
 
 def _write_sync_state(**kw) -> None:
@@ -435,14 +546,13 @@ def _ext_stats_uncached() -> dict:
 @app.post("/api/sync-quotes")
 def api_sync_quotes() -> dict:
     """拉起一次股价同步。立刻返回，进度看 GET /api/sync-status。"""
-    st = _read_json(SYNC_STATE, state_file=True)
-    # unknown 也拒绝：状态文件读不出来时不能假定「没在跑」，放第二个进程进来只会
-    # 让两个 sync_prices.py 抢着写同一个 price-sync.json。
-    if st.get("state") in ("running", "unknown"):
-        detail = ("正在同步股价，请等它跑完" if st.get("state") == "running"
-                  else f"上次同步的状态读不出来（{st.get('message')}），为免两个进程抢写，"
-                       "请先确认没有同步在跑，或删掉 data/ext/logs/price-sync.json 再试")
-        raise HTTPException(status_code=409, detail=detail)
+    raw = _read_json(SYNC_STATE, state_file=True)
+    state = _effective_sync_state(raw)
+    # 只有真正在跑（未超时）才拒绝；卡死超时 / 状态文件读不出来都降级成 stale，
+    # 允许重新点。两个 sync_prices.py 抢写的风险由 _sync_lock + 父进程先落
+    # running 兜住，不再靠「一律拒绝 unknown」把用户锁死在死循环里。
+    if state == "running":
+        raise HTTPException(status_code=409, detail="正在同步股价，请等它跑完")
     if not SYNC_SCRIPT.exists():
         raise HTTPException(status_code=500, detail=f"同步脚本不在：{SYNC_SCRIPT}")
     if _sync_lock.locked():
@@ -478,10 +588,14 @@ def api_sync_status() -> dict:
     st = _read_json(SYNC_STATE, state_file=True)
     tl = _read_json(TAIL_STATE, state_file=True)
     stats = _ext_stats()
-    running = st.get("state") == "running"
+    state = _effective_sync_state(st)
+    running = state == "running"
+    if state == "stale":
+        st = dict(st)
+        st["message"] = "上次同步被中断，状态已卡住；可以重新点击「更新股价」"
     return {
         "running": running,
-        "state": st.get("state") or "idle",
+        "state": state,
         "stage": st.get("stage"),
         "stage_index": st.get("stage_index"),
         "stages": st.get("stages") or [],

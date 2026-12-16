@@ -205,6 +205,10 @@
           <svg class="ic ic-sm" data-ic="download" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
           更新股价
         </button>
+        <button class="btn" id="btnDeploy" title="通知 NAS 上的 watchtower 拉最新镜像并重建容器，页面会短暂断开，属正常">
+          <svg class="ic ic-sm" data-ic="refresh" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+          <span id="btnDeployLabel">拉取最新版本</span>
+        </button>
       </div>
     </header>
 
@@ -264,14 +268,17 @@
             导出 CSV
           </button>
         </div>
-        <div class="table-wrap">
-          <table id="table">
-            <thead id="thead"></thead>
-            <tbody id="tbody"></tbody>
-          </table>
-          <div class="empty-state" id="emptyState" hidden>
-            没有股票满足当前条件。放宽或删掉一个条件试试
+        <div class="table-region" id="tableRegion">
+          <div class="table-wrap">
+            <table id="table">
+              <thead id="thead"></thead>
+              <tbody id="tbody"></tbody>
+            </table>
+            <div class="empty-state" id="emptyState" hidden>
+              没有股票满足当前条件。放宽或删掉一个条件试试
+            </div>
           </div>
+          <div class="scroll-x-hint" aria-hidden="true"></div>
         </div>
         <div class="card-foot">
           <span id="status">—</span>
@@ -575,7 +582,10 @@ function renderTable() {
     // 表头原来只靠 th 上的 click 事件排序：鼠标能用，键盘 Tab 不到、读屏器也不知道
     // 这一列能排序。改成 th > button，theme.css 里现成的 thead th button 样式正好接上。
     const ariaSort = sorted ? (S.sort.dir === "asc" ? "ascending" : "descending") : "none";
-    return `<th class="sortable${left ? " left" : ""}${sorted ? " sorted" : ""}" scope="col" aria-sort="${ariaSort}">
+    // 前两列（代码、名称）横向滚动时吸在左边，右侧列再长也不会看丢是哪只股票
+    const ix = cols.indexOf(k);
+    const stick = ix < 2 ? ` sticky-col c${ix}` : "";
+    return `<th class="sortable${left ? " left" : ""}${sorted ? " sorted" : ""}${stick}" scope="col" aria-sort="${ariaSort}">
       <button type="button" data-sort="${esc(k)}" title="${esc(f.desc || f.label)}">${esc(f.label)}<span class="g" aria-hidden="true">${g}</span></button></th>`;
   }).join("")}</tr>`;
 
@@ -593,11 +603,20 @@ function renderTable() {
         const txt = fmtCell(v, f);
         const left = f.dtype === "str" || f.dtype === "date";
         const tone = toneClass(k, v);
-        return `<td class="${left ? "left" : ""} ${tone}">${txt === null ? '<span class="nil">—</span>' : esc(txt)}</td>`;
+        const stick = cols.indexOf(k) < 2 ? ` sticky-col c${cols.indexOf(k)}` : "";
+        return `<td class="${left ? "left" : ""} ${tone}${stick}">${txt === null ? '<span class="nil">—</span>' : esc(txt)}</td>`;
       }).join("");
       return `<tr class="rowlink" data-sym="${esc(r.symbol)}" tabindex="0">${tds}</tr>`;
     }).join("");
   }
+
+  // 表格能横向滚动，但没有可见提示时用户以为右边没内容。只在真溢出时亮箭头。
+  requestAnimationFrame(() => {
+    const wrap = document.querySelector(".table-wrap");
+    const region = document.getElementById("tableRegion");
+    if (!wrap || !region) return;
+    region.classList.toggle("can-scroll-x", wrap.scrollWidth > wrap.clientWidth + 2);
+  });
 
   const from = S.total ? S.offset + 1 : 0;
   const to = Math.min(S.offset + S.limit, S.total);
@@ -968,10 +987,11 @@ function fmtGap(gap) {
 function renderSync(st) {
   $("syncPanel").hidden = false;
   const state = st.state || "idle";
-  const idx = st.stage_index ?? -1;
+  // stale = 上次进程被中断：不要把旧 stage_index 画成「正在跑」或「已完成」
+  const idx = state === "stale" ? -1 : (st.stage_index ?? -1);
   const dot = $("syncDot");
   dot.className = "sync-dot" + (state === "running" ? " run"
-    : state === "done" ? " ok" : state === "failed" ? " err" : "");
+    : state === "done" ? " ok" : (state === "failed" || state === "stale") ? " err" : "");
   const tl = st.tail || {};
   const gapTxt = fmtGap(tl.gap);
 
@@ -1003,7 +1023,10 @@ function renderSync(st) {
 
   const foot = $("syncFoot");
   foot.className = "sync-foot" + (state === "failed" ? " err" : "");
-  if (state === "failed") foot.textContent = st.error || st.message || "同步失败";
+  if (state === "stale") {
+    foot.textContent = st.message || "上次同步被中断，可重新点击更新股价";
+  }
+  else if (state === "failed") foot.textContent = st.error || st.message || "同步失败";
   else if (state === "done") {
     const t = st.tables || {};
     const upTo = t.tail && t.tail.max_date;
@@ -1028,7 +1051,7 @@ async function pollSync() {
   catch (e) { $("syncFoot").className = "sync-foot err";
               $("syncFoot").textContent = "读进度失败：" + e.message; return; }
   renderSync(st);
-  if (st.state !== "done" && st.state !== "failed") return;
+  if (st.state !== "done" && st.state !== "failed" && st.state !== "stale") return;
 
   stopSync();
   if (st.state === "done") {
@@ -1070,12 +1093,74 @@ $("btnSync").addEventListener("click", async () => {
 
 $("syncClose").addEventListener("click", () => { $("syncPanel").hidden = true; });
 
-/* 页面打开时如果上次同步还在跑，接着显示进度 */
+/* ══ 拉取最新版本（watchtower）═══════════════════════════════════════
+   点完容器会被 watchtower 停掉重建，页面短暂断开是预期。
+   所以不能等「触发成功」的响应 —— 轮询 /api/health，sha / build_date 变了才算真更新。 */
+let deployTimer = null;
+const deployStartVersion = { sha: "", build_date: "" };
+
+async function pollDeployVersion() {
+  let h;
+  try { h = await api("/api/health"); }
+  catch (_) { return; }  // 容器正在重建，断连是正常现象，下次再试
+  const changed = h.sha !== deployStartVersion.sha || h.build_date !== deployStartVersion.build_date;
+  if (!changed) return;
+  clearInterval(deployTimer);
+  deployTimer = null;
+  $("btnDeploy").disabled = false;
+  $("btnDeployLabel").textContent = "拉取最新版本";
+  $("banner").hidden = false;
+  $("banner").textContent = "已更新到新版本（" + h.sha + "），页面正在自动刷新…";
+  setTimeout(() => location.reload(), 1200);
+}
+
+$("btnDeploy").addEventListener("click", async () => {
+  const b = $("btnDeploy");
+  b.disabled = true;
+  $("btnDeployLabel").textContent = "拉取中…";
+  $("banner").hidden = false;
+  $("banner").textContent = "已通知 NAS 拉取最新版本，容器重建时页面会短暂断开，属正常…";
+  try {
+    const h = await api("/api/health");
+    deployStartVersion.sha = h.sha;
+    deployStartVersion.build_date = h.build_date;
+    const r = await api("/api/update", { method: "POST", body: JSON.stringify({}) });
+    if (r.cooling) {
+      clearInterval(deployTimer);
+      deployTimer = null;
+      b.disabled = false;
+      $("btnDeployLabel").textContent = "拉取最新版本";
+    }
+    $("banner").textContent = r.message || "已通知 watchtower…";
+  } catch (e) {
+    b.disabled = false;
+    $("btnDeployLabel").textContent = "拉取最新版本";
+    $("banner").hidden = false;
+    $("banner").textContent = "拉取失败：" + e.message;
+    return;
+  }
+  clearInterval(deployTimer);
+  deployTimer = setInterval(pollDeployVersion, 3000);
+  setTimeout(() => {
+    if (!deployTimer) return;
+    clearInterval(deployTimer);
+    deployTimer = null;
+    b.disabled = false;
+    $("btnDeployLabel").textContent = "拉取最新版本";
+    $("banner").hidden = false;
+    $("banner").textContent = "已通知 watchtower，但 3 分钟内没检测到版本变化（可能没有新提交，或构建失败）。";
+  }, 180000);
+});
+
+/* 页面打开时：上次还在跑就接着轮询；上次中断（stale）只显示提示、放开按钮 */
 api("/api/sync-status").then((st) => {
   if (st.state === "running") {
     $("btnSync").disabled = true;
     renderSync(st);
     syncTimer = setInterval(pollSync, 2000);
+  } else if (st.state === "stale") {
+    $("syncPanel").hidden = false;
+    renderSync(st);
   }
 }).catch(() => {});
 

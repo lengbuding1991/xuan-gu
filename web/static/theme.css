@@ -587,6 +587,19 @@ input[type=number]::-webkit-outer-spin-button { -webkit-appearance: none; margin
   font-variant-numeric: tabular-nums;
 }
 .table-wrap th.left, .table-wrap td.left { text-align: left !important; }
+/* 前两列横向吸左：滚动时右侧列怎么看，都知道是哪只股票。
+   左边距用变量，调整列宽时只改这里。 */
+.table-wrap { --sticky-w0: 88px; --sticky-w1: 104px; }
+.table-wrap tbody td.sticky-col {
+  position: sticky; z-index: 2; background: var(--surface);
+}
+.table-wrap thead th.sticky-col {
+  position: sticky; z-index: 5; background: #fafbfd;
+}
+.table-wrap .sticky-col.c0 { left: 0; width: var(--sticky-w0); min-width: var(--sticky-w0); max-width: var(--sticky-w0); }
+.table-wrap .sticky-col.c1 { left: var(--sticky-w0); width: var(--sticky-w1); min-width: var(--sticky-w1); max-width: var(--sticky-w1); }
+.table-wrap tbody tr:hover td.sticky-col { background: var(--surface-2); }
+.table-wrap tbody tr.rowlink:hover td.sticky-col { background: var(--primary-bg); }
 .table-wrap tbody td.nil, .nil { color: var(--text-4); }
 .table-wrap tbody tr:last-child td { border-bottom: none; }
 .table-wrap tbody tr:hover td { background: var(--surface-2); }
@@ -605,6 +618,23 @@ td.down, .down { color: var(--down); }
    visible/clip（clip 不建立滚动容器），横向再单独给 auto。
    外层 .card 同理改成 clip，否则 sticky 的最近滚动端口永远不纵向滚动。 */
 .table-wrap { flex: 1 1 auto; min-height: 0; overflow-x: auto; overflow-y: clip; }
+/* 右侧列没看全时给一个可见提示（JS 只在真溢出时加 .can-scroll-x）：
+   sticky 在右边缘，不挡鼠标、不挡表头点击，点击/触摸穿透到下面的表格。 */
+/* 定位在外层不滚动的 .table-region 上，盖住右边缘，提示「还能往右看」。
+   只在 .can-scroll-x 时显示；pointer-events:none 不挡表头点击。 */
+.table-region { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
+.table-region .table-wrap { flex: 1 1 auto; }
+.scroll-x-hint {
+  display: none; position: absolute; top: 0; right: 0; bottom: 0; width: 36px;
+  z-index: 5; pointer-events: none;
+  background: linear-gradient(to left, var(--surface-2), transparent);
+  border-left: 1px solid var(--border-2);
+}
+.table-region.can-scroll-x .scroll-x-hint { display: block; }
+.scroll-x-hint::after {
+  content: "›"; position: absolute; top: 50%; right: 8px; transform: translateY(-50%);
+  font-size: 22px; line-height: 1; color: var(--text-3);
+}
 .pager { display: flex; align-items: center; gap: var(--sp-2); }
 .pager-info { min-width: 96px; text-align: center; font-variant-numeric: tabular-nums; }
 
