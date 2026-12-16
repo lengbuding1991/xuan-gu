@@ -1,0 +1,45 @@
+# 依赖与编译产物
+.venv/
+__pycache__/
+*.py[cod]
+*.pyc
+*.egg-info/
+.pytest_cache/
+
+# 数据：整个 data/ 都不进版本库
+# 湖（data/cnequity-demo/）、快照（data/screener/）、扩展库（data/ext/）都是几 GB，
+# 而且含抓来的行情数据，既不该进版本库也不该被人 clone 下来覆盖。
+data/
+
+# 就算 data/ 被临时挪走或有人手动 add，这些后缀也一律不收
+*.duckdb
+*.duckdb.wal
+*.parquet
+# 快照/计数的临时文件（文件名带 PID，如 snapshot.parquet.12345.tmp / snapshot.json.12345.tmp）
+*.parquet.*.tmp
+*.json.*.tmp
+*.tmp
+
+# 抓数日志（scripts/ 写到 data/ext/logs/ 下；这里兜底其它位置）
+data/ext/logs/
+*.log
+
+# 临时目录
+/tmp/
+tmp/
+
+# macOS
+.DS_Store
+
+# MemSearch 的本地记忆与索引（.memsearch/memory/*.md、.index-state.json）。
+# 是这个工作区的会话笔记，不属于项目本身，也不该跟着代码走。
+.memsearch/
+
+# docs/ 整个不进版本库：里面是课程作业报告 + 产品规格书的 docx/pdf/md 和 20 张截图，
+# 共 17 MB，是交付物不是源码。代码、配置、测试才是要跟着版本走的东西。
+# 想看文档就本地打开 docs/，或者单独打包发出去。
+docs/
+
+# 部署产物：镜像导出包（docker save 的 *.tar）
+*.tar
+*.tar.gz

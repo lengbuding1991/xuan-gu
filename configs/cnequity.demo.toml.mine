@@ -1,0 +1,20 @@
+# Auto-written by `cne init --profile demo`. Safe to delete with the demo data_root.
+[data]
+root = "/Users/hina/Documents/deepseek-harness/选股系统/data/cnequity-demo"
+# Says what this lake is, so whole-lake checks do not judge five symbols
+# against the full dataset registry.
+profile = "demo"
+
+[orchestrator]
+workers = 1
+batch_size = 50
+
+[tdx_protocol]
+# 2026-12-09 上午实测：104 台 TDX 主机里 22 台能连上，但全部取不到 K 线
+# （get_security_bars / get_index_bars 一律 TdxFunctionCallError）。
+# 根因见 rootSunc/CNEquity issue #72：握手帧 SetupCmd3 使会话失去行情权限。
+# 已在本机 site-packages 里注释掉 SetupCmd3（备份 __init__.py.orig），故重新启用。
+enabled = true
+allow_mock = false
+min_interval_ms = 100
+servers = "auto"

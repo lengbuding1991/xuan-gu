@@ -1,0 +1,14 @@
+# 全量回填专用：与 demo 同一个湖，只把并发提上去以缩短全市场回填时间。
+[data]
+root = "/Users/hina/Documents/deepseek-harness/选股系统/data/cnequity-demo"
+profile = "demo"
+
+[orchestrator]
+workers = 4
+batch_size = 50
+
+[tdx_protocol]
+enabled = true
+allow_mock = false
+min_interval_ms = 100
+servers = "auto"

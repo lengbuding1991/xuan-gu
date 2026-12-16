@@ -1,0 +1,349 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>数据回填进度 · A股选股</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2314b8a0' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 17 5-6 4 4 7-9'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/theme.css">
+<style>
+/* ══ 页面骨架 ═══════════════════════════════════════════════════════
+   边栏 / 顶栏 / 内容区 / 抽屉这套骨架全部来自 theme.css（和列表页共用），
+   这里只放进度页自己才有的东西。改骨架请去改 theme.css，别在这复制一份。 */
+
+/* ── 标题区：完成几步 + 正在跑什么 ─────────────────────────────────
+   .hero / .hero-main / .hero-meta / .hero-h / .hero-p 都来自 theme.css，
+   三页的标题块长得一样。这里只补进度页自己的单位小字和下面那行元信息。 */
+.pg-unit {
+  margin-left: var(--sp-3); font-size: 14px; font-weight: 400;
+  color: var(--text-3); white-space: nowrap;
+}
+.hero-p b { color: var(--text); font-weight: 600; }
+.meta {
+  margin-top: var(--sp-3);
+  display: flex; gap: var(--sp-5); flex-wrap: wrap;
+  font-size: var(--fs-caption); color: var(--text-3);
+}
+.meta span b { color: var(--text-3); font-weight: 500; }
+
+/* ── 边栏：概况卡固定高度，数据集列表那节才需要滚动 ─────────────── */
+.side-sec.slim { flex: none; }
+.side-jump .dot { flex: none; width: 6px; height: 6px; border-radius: 50%; background: var(--text-4); }
+.side-jump .dot.done { background: var(--ok); }
+.side-jump .dot.running { background: var(--primary); }
+.side-jump .dot.failed { background: var(--danger); }
+
+/* ── 数据集清单 ──────────────────────────────────────────────────── */
+.card h2 {
+  margin: 0; padding: var(--sp-4) var(--sp-5);
+  font-size: var(--fs-body-1); font-weight: 600;
+  border-bottom: 1px solid var(--border-2);
+  display: flex; justify-content: space-between; align-items: center; gap: var(--sp-3);
+}
+.card h2 .note { font-size: var(--fs-caption); font-weight: 400; color: var(--text-3); }
+
+.ds { display: grid; }
+.ds + .ds { border-top: 1px solid var(--border-2); }
+.ds .head {
+  display: grid; grid-template-columns: 1fr auto auto; align-items: center;
+  gap: var(--sp-3); padding: var(--sp-4) var(--sp-5) var(--sp-2);
+}
+.ds .name { font-size: var(--fs-body-1); font-weight: 500; }
+.ds .name small { display: block; font-size: var(--fs-caption); color: var(--text-3); font-weight: 400; margin-top: 2px; }
+.ds .nums {
+  font-family: var(--font-num); font-size: var(--fs-title-3); font-weight: 700;
+  text-align: right; white-space: nowrap;
+}
+.ds .nums small { font-family: var(--font-ui); font-size: var(--fs-caption); color: var(--text-3); font-weight: 400; }
+
+.badge {
+  height: 20px; padding: 0 6px; display: inline-flex; align-items: center;
+  font-size: var(--fs-caption); border-radius: var(--r-sm); white-space: nowrap;
+}
+.badge.done    { color: var(--ok);      background: var(--down-bg); }
+.badge.running { color: var(--primary-text); background: var(--primary-bg); }
+.badge.failed  { color: var(--red-700); background: var(--up-bg); }
+.badge.pending { color: var(--text-3);  background: var(--surface-3); }
+/* partial / unknown 原来没有底色，渲染出来是一行光秃秃的字，看着像坏了 */
+.badge.partial { color: var(--warn-text); background: var(--warn-bg); }
+.badge.unknown { color: var(--text-3);  background: var(--surface-3); }
+
+.bar { height: 4px; margin: 0 var(--sp-5) var(--sp-3); background: var(--surface-3); border-radius: 2px; overflow: hidden; }
+.bar i { display: block; height: 100%; background: var(--primary); border-radius: 2px; transition: width var(--dur) var(--ease); }
+.bar.done i { background: var(--ok); }
+.bar.failed i { background: var(--danger); }
+
+.ds .foot { padding: 0 var(--sp-5) var(--sp-4); font-size: var(--fs-caption); color: var(--text-3); }
+
+/* ── 日志尾巴 ────────────────────────────────────────────────────── */
+.log {
+  margin: 0; padding: var(--sp-4) var(--sp-5);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: var(--fs-caption);
+  line-height: 1.7; color: var(--text-3); background: var(--surface-2);
+  word-break: break-all; white-space: pre-wrap;
+}
+.err {
+  padding: var(--sp-4) var(--sp-5); font-size: var(--fs-body-2);
+  /* --danger(--red-600) 压 --up-bg(--red-100) 只有 4.41:1；--red-700 是 5.91:1 */
+  color: var(--red-700); background: var(--up-bg);
+}
+@media (max-width: 640px) {
+  .ds .head { grid-template-columns: 1fr auto; }
+  .ds .nums { grid-column: 1 / -1; text-align: left; }
+}
+
+.locknote {
+  margin: 0 0 12px; padding: 8px 12px; border-radius: 6px;
+  font-size: 13px; line-height: 1.6;
+  color: var(--warn-text, #a84a00); background: var(--warn-bg, #fff7e8);
+  border: 1px solid var(--orange-200, #ffe4ba);
+}
+</style>
+</head>
+<body>
+<div class="app">
+
+  <div class="scrim" id="scrim"></div>
+
+  <!-- ══ 边栏：品牌 / 导航 / 回填概况 / 数据集跳转 / 日志时间 ════════ -->
+  <aside class="sidebar" id="panel" aria-label="回填进度">
+    <div class="side-brand">
+      <span class="logo">
+        <svg class="ic" data-ic="logo" viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+      </span>
+      <div>
+        <div class="t">A股选股</div>
+        <div class="s">DIVIDEND SCREENER</div>
+      </div>
+    </div>
+    <div class="side-tag">五关筛出愿意年年发钱的公司。</div>
+
+    <nav class="side-nav">
+      <a href="/">
+        <svg class="ic" data-ic="filter" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+        筛选列表
+      </a>
+      <a href="/progress">
+        <svg class="ic" data-ic="trend" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+        数据进度
+      </a>
+    </nav>
+
+    <div class="side-sec slim">
+      <div class="side-sec-head">
+        <span class="h">回填概况</span>
+        <span class="sp"></span>
+        <button class="chip panel-close" id="btnPanelClose" aria-label="收起侧栏">
+          <svg class="ic ic-sm" data-ic="x" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+        </button>
+      </div>
+      <div class="side-body">
+        <div class="side-card">
+          <div class="n" id="sideBig">–</div>
+          <div class="c" id="sideTarget"></div>
+          <div class="p"><b id="sideNow">—</b><span id="sideNowUnit"></span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="side-sec">
+      <div class="side-sec-head"><span class="h">数据集</span><span class="sp"></span></div>
+      <div class="side-body">
+        <nav class="side-jump" id="sideJump" aria-label="数据集跳转"></nav>
+      </div>
+    </div>
+
+    <div class="side-foot">
+      <div class="k">日志最后写入</div>
+      <div class="v" id="sideAge">—</div>
+    </div>
+  </aside>
+
+  <!-- ══ 右侧：顶栏 + 内容 ═══════════════════════════════════════════ -->
+  <div class="shell">
+
+    <header class="topbar">
+      <button class="burger" id="btnMenu" aria-label="打开侧栏">
+        <svg class="ic" data-ic="filter" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+      </button>
+      <div class="crumb"><a href="/">A股选股</a><i>/</i><b>数据进度</b></div>
+      <div class="top-actions">
+        <button class="btn" id="btnReload" title="立刻重读一次进度（页面每 5 秒自己也会刷）">
+          <svg class="ic ic-sm" data-ic="refresh" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+          立刻刷新
+        </button>
+        <a class="btn btn-mint" href="/">
+          <svg class="ic ic-sm" data-ic="prev" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+          回到选股
+        </a>
+      </div>
+    </header>
+
+    <div class="content">
+
+      <!-- 标题区：完成几步 + 正在跑什么 -->
+      <section class="hero">
+        <div class="hero-main">
+          <div class="hero-meta"><span id="heroMeta">读取中…</span></div>
+          <h1 class="hero-h"><b id="big">–</b><span class="pg-unit" id="bigUnit">/ – 个数据集</span></h1>
+          <p class="hero-p" id="now">读取中…</p>
+          <div class="meta" id="meta"></div>
+        </div>
+      </section>
+
+      <div class="card" id="sec-datasets">
+        <h2>各数据集覆盖 <span class="note" id="target"></span></h2>
+        <div class="locknote" id="locknote" hidden></div>
+        <div id="list"></div>
+      </div>
+
+      <div class="card" id="sec-log">
+        <h2>此刻在干什么 <span class="note" id="logname"></span></h2>
+        <div id="logbox"><pre class="log" id="log">读取中…</pre></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script src="/static/app.js"></script>
+<script>
+"use strict";
+/* $ / esc / 抽屉 全在 /static/app.js 里，三页共用一份 */
+
+const BADGE = {
+  done: "完成", running: "进行中", failed: "失败",
+  pending: "排队中", partial: "部分覆盖", unknown: "未知",
+};
+
+function fmtRows(n) {
+  // null = 后端没量到（湖在回填 / 表正被重写），不是 0 行
+  if (n == null) return "—";
+  if (n >= 1e8) return (n / 1e8).toFixed(2) + " 亿";
+  if (n >= 1e4) return (n / 1e4).toFixed(1) + " 万";
+  return String(n);
+}
+
+function render(d) {
+  const log = d.log || {};
+  const s = d.summary || {};
+  $("big").textContent = s.done ?? 0;
+  $("bigUnit").textContent = `/ ${s.total ?? 0} 个数据集`;
+  $("heroMeta").textContent = d.generated_at ? `读取于 ${d.generated_at}` : "数据回填进度";
+
+  // 两种口径：财报类按报告期走 RPT_ 分页，日线/估值按股票数走。
+  // 2026-12-10 踩过：把股票数当报告期渲染，页面显示「47/48 个报告期」
+  // 而实际只跑了 50/5224 只 —— 假进度比没进度更坏。
+  const lpUnit = (p) => (p && p.mode === "symbols" ? "只" : "个报告期");
+  const cur = (d.datasets || []).find((x) => x.status === "running");
+  const lp = cur && cur.log_progress;
+  $("now").innerHTML = cur
+    ? `正在跑 <b>${esc(cur.label)}</b>`
+      + (lp ? `，已抓 <b>${lp.periods_done}/${lp.periods_total ?? "?"}</b> ${lpUnit(lp)}` : "")
+      + (log.heartbeat ? `，已跑 ${esc(log.heartbeat.步骤已跑)}` : "")
+    : (log.stuck
+        ? `<b style="color:var(--danger)">卡在 ${esc(log.stuck)}</b>（日志 ${Math.round((log.age_seconds || 0) / 60)} 分钟没动，进程已停）`
+        : (log.running ? `正在跑 <b>${esc(log.running)}</b>` : "当前没有回填在跑"));
+
+  const parts = [];
+  // 读取时间已经放在标题区上面那行小字里了，这里不再重复一遍
+  if (log.age_seconds != null) {
+    const a = log.age_seconds;
+    const txt = a < 90 ? `${Math.round(a)} 秒前` : `${Math.round(a / 60)} 分钟前`;
+    // 日志 5 分钟没动基本就是卡死或跑完了，直接标红，别让人干等
+    parts.push(`<span>日志最后写入 <b${a > 300 ? ' style="color:var(--danger)"' : ""}>${txt}</b></span>`);
+  }
+  if (log.batches && log.batches.total) {
+    parts.push(`<span>日线批次 <b>${log.batches.current ?? "?"}/${log.batches.total}</b></span>`);
+  }
+  $("meta").innerHTML = parts.join("");
+  $("target").textContent = d.target_symbols ? `目标 ${d.target_symbols} 只 A 股` : "";
+
+  // ── 边栏：概况卡 ──
+  $("sideBig").textContent = `${s.done ?? 0} / ${s.total ?? 0} 个数据集`;
+  $("sideTarget").textContent = d.target_symbols ? `目标 ${d.target_symbols} 只 A 股` : "";
+  if (cur) {
+    $("sideNow").textContent = lp ? `${lp.periods_done}/${lp.periods_total ?? "?"}` : cur.label;
+    $("sideNowUnit").textContent = lp ? `${lpUnit(lp)} · ${cur.label}` : "正在跑";
+  } else if (log.stuck) {
+    $("sideNow").textContent = "卡住";
+    $("sideNowUnit").textContent = log.stuck;
+  } else {
+    $("sideNow").textContent = "空闲";
+    $("sideNowUnit").textContent = log.running ? `正在跑 ${log.running}` : "没有回填在跑";
+  }
+  $("sideAge").textContent = log.age_seconds == null
+    ? "—"
+    : (log.age_seconds < 90 ? `${Math.round(log.age_seconds)} 秒前` : `${Math.round(log.age_seconds / 60)} 分钟前`);
+  // 回填进程正在写湖的时候，新开只读连接会被 DuckDB 挡住。
+  // 这时日志口径的进度照常显示，只是「已落库多少行」读不到 —— 说清楚，别让人以为卡死了。
+  const lockNote = $("locknote");
+  if (lockNote) {
+    lockNote.hidden = !d.lake_locked;
+    lockNote.textContent = d.lake_locked
+      ? `湖正被回填进程占用，暂时读不到实时行数（${d.lake_error || "等锁超时"}）。日志口径的进度不受影响。`
+      : "";
+  }
+
+  $("list").innerHTML = (d.datasets || []).map((x, i) => {
+    const pct = x.pct == null ? 0 : x.pct;
+    const cls = x.status === "done" ? "done" : (x.status === "failed" ? "failed" : "");
+    const lp = x.log_progress;
+    // 正在跑的那步：湖里 count 是旧的（整步抓完才落库），所以数字给日志的，
+    // 湖里那行单独标出来，免得看着「5 只」以为没进展。
+    // rows/symbols 为 null = 后端没量到，不能渲染成 "null" 也不该显示 0。
+    const lakeNums = x.rows == null
+      ? `<small>量不到实时行数</small>`
+      : (x.target
+          ? `${x.symbols}<small> / ${x.target} 只 · ${fmtRows(x.rows)} 行</small>`
+          : `${fmtRows(x.rows)}<small> 行</small>`);
+    const nums = lp
+      ? `${lp.periods_done}<small> / ${lp.periods_total ?? "?"} ${lpUnit(lp)} · ${fmtRows(lp.rows_fetched)} 行</small>`
+      : lakeNums;
+    const foot = lp
+      ? `正在抓 ${esc(lp.current_period ?? "?")} 的财报（从 ${esc(lp.newest_period ?? "?")} 往回抓）`
+        + (lp.eta_seconds ? ` · 预计还要 <b>${Math.round(lp.eta_seconds / 60)} 分钟</b>` : "")
+        + `<br>已抓 ${lp.pages_fetched} 页 · 落库要等这一步跑完，湖里现在还是旧的 ${x.rows == null ? "（量不到）" : `${x.symbols} 只 / ${fmtRows(x.rows)} 行`}`
+      : (x.detail ? esc(x.detail) : "");
+    return `<div class="ds" id="ds-${i}">
+      <div class="head">
+        <div class="name">${esc(x.label)}<small>${esc(x.table)}</small></div>
+        <span class="badge ${esc(x.status)}">${BADGE[x.status] || esc(x.status)}</span>
+        <div class="nums">${nums}</div>
+      </div>
+      <div class="bar ${cls}"><i style="width:${pct}%"></i></div>
+      ${foot ? `<div class="foot">${foot}</div>` : ""}
+    </div>`;
+  }).join("");
+
+  // ── 边栏：数据集跳转（左边一个点 = 状态） ──
+  $("sideJump").innerHTML = (d.datasets || []).map((x, i) =>
+    `<a href="#ds-${i}" data-sec="ds-${i}"><i class="dot ${esc(x.status)}"></i>${esc(x.label)}</a>`).join("");
+
+  $("logname").textContent = log.path || "";
+  $("log").textContent = log.last_line || "（日志里没有内容）";
+}
+
+async function tick() {
+  try {
+    const r = await fetch("/api/progress", { cache: "no-store" });
+    if (!r.ok) throw new Error(`HTTP ${r.status}：${await r.text()}`);
+    render(await r.json());
+  } catch (e) {
+    $("logbox").innerHTML = `<div class="err">读进度失败：${esc(e.message)}</div>`;
+  }
+}
+
+// ── 移动端抽屉 ──
+// 开关、aria-expanded、焦点进面板、Escape 都在 app.js 的 initDrawer() 里；
+// 这里只补一条：手机上点完跳转要把抽屉收起来，否则内容被抽屉盖着
+$("sideJump").addEventListener("click", (e) => {
+  if (e.target.closest("a[data-sec]")) closePanel();
+});
+$("btnReload").addEventListener("click", tick);
+
+// 5 秒自动刷新：回填是分钟级的事，手动刷太累
+tick();
+setInterval(tick, 5000);
+</script>
+</body>
+</html>

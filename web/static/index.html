@@ -1,0 +1,1088 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>A股选股 · 五关漏斗</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%2314b8a0' stroke-width='2.4' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m3 17 5-6 4 4 7-9'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/static/theme.css">
+<style>
+/* ══ 本页专属 ═══════════════════════════════════════════════════════
+   骨架、按钮、表格、弹窗、卡片全在 theme.css。这里只放列表页独有的东西：
+   边栏里的条件卡、字段选择器、显示列网格、右下角的同步面板、六个漏斗阶段色块。 */
+
+/* ── 条件卡：边栏里要平、要安静，不套娃阴影 ───────────────────────── */
+.cond {
+  flex: none; padding: var(--sp-3);
+  background: var(--surface-2);
+  border: 1px solid var(--border-2);
+  border-radius: var(--r-lg);
+}
+.cond-top { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.cond-top .chip { width: 26px; height: 26px; }
+.cond-name { min-width: 0; font-size: 13px; font-weight: 500; }
+.cond-name small {
+  display: block; margin-top: 1px;
+  font-size: 11px; font-weight: 400; color: var(--text-3);
+}
+.cond-top .sp { flex: 1; }
+/* 边栏只有 216px 宽：运算符独占一行，值在下面，挤在一起数字会被截断 */
+.cond-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.cond-row select { flex: 1 1 100%; }
+.cond-row input { flex: 1 1 72px; min-width: 0; }
+.cond-row .unit { flex: none; font-size: 12px; color: var(--text-3); }
+.cond-err { margin-top: var(--sp-2); font-size: 12px; color: var(--danger); }
+
+.side-empty {
+  margin: auto 0; padding: var(--sp-6) var(--sp-2); text-align: center;
+  font-size: 12px; line-height: 1.9; color: var(--text-3);
+}
+#btnAdd { width: 100%; margin-top: var(--sp-3); }
+
+/* 汉堡按钮右上角的筛选数量角标。按钮在 <1024px 是 grid，子元素默认各占一行，
+   角标会把 36px 的按钮撑到 40px 并掉到按钮外面；这里绝对定位挂在右上角，
+   不参与排布。[hidden] 必须单独写一条，否则下面的 display:grid 会盖掉
+   UA 的 [hidden]{display:none}，空条件时也会画一个红点。 */
+#filterBadge {
+  position: absolute; top: -6px; right: -6px;
+  min-width: 16px; height: 16px;
+  border-radius: 999px; background: var(--primary); color: #fff;
+  font-size: 10px; line-height: 1; display: grid; place-items: center;
+}
+#filterBadge[hidden] { display: none; }
+
+/* ── 漏斗阶段色块 ───────────────────────────────────────────────────
+   六张卡只换图标块和进度条的颜色，卡片本身一律是白的。
+   图标色压在自己的浅底上都要 ≥ 3:1，所以用的是深一档的色，不是 --mint-500。 */
+.stat[data-tint="mint"]   { --tint: #0d9488; --tint-bg: #f0fdfa; }
+.stat[data-tint="blue"]   { --tint: #1d7fe0; --tint-bg: #eaf4ff; }
+.stat[data-tint="orange"] { --tint: #c2410c; --tint-bg: #fff7ed; }
+.stat[data-tint="green"]  { --tint: #047857; --tint-bg: #ecfdf5; }
+.stat[data-tint="violet"] { --tint: #6d3fd4; --tint-bg: #f4f0ff; }
+.stat[data-tint="amber"]  { --tint: #b45309; --tint-bg: #fffbeb; }
+
+/* ── 字段选择器 ───────────────────────────────────────────────────── */
+.fp-search { width: 100%; margin-bottom: var(--sp-3); }
+.fp-group { margin-bottom: var(--sp-3); }
+.fp-group h4 {
+  position: sticky; top: 0; z-index: 1;
+  margin: 0 0 var(--sp-1); padding: var(--sp-2) 0 var(--sp-1);
+  font-size: 12px; font-weight: 500; color: var(--text-3);
+  background: var(--surface);
+}
+.fp-item {
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  font-size: 13px; text-align: left; color: var(--text);
+  background: transparent; border: 0; border-radius: var(--r-md);
+  transition: background var(--dur) var(--ease);
+}
+.fp-item:hover { background: var(--surface-3); }
+.fp-item .k { flex: 1; min-width: 0; }
+.fp-item .u { flex: none; font-size: 12px; color: var(--text-3); }
+.fp-item.used { color: var(--text-3); }
+.fp-item.used .k::after { content: "已添加"; margin-left: var(--sp-2); font-size: 12px; color: var(--text-3); }
+.fp-item.nodata { color: var(--text-4); cursor: not-allowed; }
+.fp-item.nodata .k::after { content: "暂无数据"; margin-left: var(--sp-2); font-size: 12px; color: var(--text-3); }
+.fp-item.nodata:hover { background: transparent; }
+
+/* ── 显示列 ───────────────────────────────────────────────────────── */
+.col-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--sp-1) var(--sp-4); }
+.col-item { display: flex; align-items: center; gap: var(--sp-2); padding: var(--sp-1) 0; font-size: 13px; cursor: pointer; }
+.col-item input { width: 16px; height: 16px; margin: 0; accent-color: var(--primary); }
+@media (max-width: 560px) { .col-grid { grid-template-columns: 1fr; } }
+
+/* ── 更新股价：挂在右下角，不挡表格 ─────────────────────────────────
+   同步要几十秒，不能用弹窗把页面锁死。 */
+.sync {
+  position: fixed; right: var(--sp-5); bottom: var(--sp-5); z-index: 60;
+  width: 320px; max-width: calc(100vw - 32px);
+  padding: var(--sp-4);
+  background: var(--surface); border-radius: var(--r-xl); box-shadow: var(--sh-pop);
+}
+.sync-head { display: flex; align-items: center; gap: var(--sp-2); margin-bottom: var(--sp-3); }
+.sync-head strong { font-size: 14px; font-weight: 600; }
+.sync-head .sp { flex: 1; }
+.sync-dot { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--text-4); }
+.sync-dot.run { background: var(--primary); animation: syncPulse 1.2s var(--ease) infinite; }
+.sync-dot.ok { background: var(--ok); }
+.sync-dot.err { background: var(--danger); }
+@keyframes syncPulse { 0%, 100% { opacity: 1; } 50% { opacity: .35; } }
+.sync-steps { list-style: none; margin: 0 0 var(--sp-3); padding: 0; display: grid; gap: 6px; }
+.sync-steps li { display: flex; align-items: center; gap: var(--sp-2); font-size: 13px; color: var(--text-3); }
+.sync-steps li .n {
+  width: 18px; height: 18px; flex: none; border-radius: 50%;
+  border: 1px solid var(--border); display: grid; place-items: center;
+  font-size: 11px; font-variant-numeric: tabular-nums; color: var(--text-3);
+}
+.sync-steps li .t { flex: 1; }
+.sync-steps li .d { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--text-3); }
+.sync-steps li.on { color: var(--text); }
+.sync-steps li.on .n { border-color: var(--primary); color: var(--primary-text); }
+.sync-steps li.done { color: var(--text-2); }
+.sync-steps li.done .n { background: var(--ok); border-color: var(--ok); color: #fff; }
+.sync-bar { height: 4px; border-radius: 2px; background: var(--surface-3); overflow: hidden; }
+.sync-bar i { display: block; height: 100%; width: 0; background: var(--primary); transition: width var(--dur) var(--ease); }
+.sync-foot { margin-top: var(--sp-2); min-height: 16px; font-size: 12px; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.sync-foot.err { color: var(--danger); }
+</style>
+</head>
+<body>
+<div class="app">
+
+  <div class="scrim" id="scrim"></div>
+
+  <!-- ══ 边栏：品牌 / 导航 / 筛选条件 / 快照基准日 ══════════════════ -->
+  <aside class="sidebar" id="panel" aria-label="筛选条件">
+    <div class="side-brand">
+      <span class="logo">
+        <svg class="ic" data-ic="logo" viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+      </span>
+      <div>
+        <div class="t">A股选股</div>
+        <div class="s">DIVIDEND SCREENER</div>
+      </div>
+    </div>
+    <div class="side-tag">五关筛出愿意年年发钱的公司。</div>
+
+    <nav class="side-nav">
+      <a href="/">
+        <svg class="ic" data-ic="filter" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+        筛选列表
+      </a>
+      <a href="/progress">
+        <svg class="ic" data-ic="trend" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+        数据进度
+      </a>
+    </nav>
+
+    <div class="side-sec">
+      <div class="side-sec-head">
+        <span class="h">筛选条件</span>
+        <span class="count" id="condCount" hidden></span>
+        <span class="sp"></span>
+        <button class="link" id="btnClear">清空</button>
+        <button class="chip panel-close" id="btnPanelClose" aria-label="收起筛选面板">
+          <svg class="ic ic-sm" data-ic="x" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+        </button>
+      </div>
+      <div class="side-body" id="panelBody"></div>
+      <button class="btn" id="btnAdd">
+        <svg class="ic ic-sm" data-ic="plus" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+        添加条件
+      </button>
+    </div>
+
+    <div class="side-foot">
+      <div class="k">快照基准日</div>
+      <div class="v" id="snapInfo">—</div>
+    </div>
+  </aside>
+
+  <!-- ══ 右侧：顶栏 + 内容 ═══════════════════════════════════════════ -->
+  <div class="shell">
+
+    <header class="topbar">
+      <button class="burger" id="btnMenu" aria-label="打开筛选面板" aria-controls="panel" aria-expanded="false">
+        <svg class="ic" data-ic="filter" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+        <span class="count" id="filterBadge" hidden></span>
+      </button>
+      <div class="crumb"><span>A股选股</span><i>/</i><b>筛选列表</b></div>
+      <div class="search">
+        <svg class="ic" data-ic="search" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+        <input id="search" type="search" placeholder="搜索代码或名称" autocomplete="off" aria-label="搜索代码或名称">
+      </div>
+      <div class="top-actions">
+        <span class="datechip" id="dateChip">
+          <svg class="ic ic-sm" data-ic="calendar" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+          <span id="dateText">—</span>
+        </span>
+        <button class="btn" id="btnRefresh" title="用湖里的最新数据重算一遍快照">
+          <svg class="ic ic-sm" data-ic="refresh" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+          刷新快照
+        </button>
+        <button class="btn btn-mint" id="btnSync" title="拉最新实时行情，补齐湖回填之后漏掉的交易日，然后重建快照。漏掉的日子点一次就全补齐">
+          <svg class="ic ic-sm" data-ic="download" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+          更新股价
+        </button>
+      </div>
+    </header>
+
+    <div class="content">
+
+      <!-- 一句话说清这张表现在是什么 -->
+      <section class="hero">
+        <div class="hero-main">
+          <div class="hero-meta">
+            <span id="heroDate">—</span>
+            <span class="pill" id="heroPill">快照未就绪</span>
+          </div>
+          <h1 class="hero-h" id="heroH">正在读快照…</h1>
+          <p class="hero-p" id="heroP"></p>
+        </div>
+        <div class="gauge">
+          <div class="gauge-ring">
+            <svg class="ring" viewBox="0 0 96 96" aria-hidden="true">
+              <circle class="ring-bg" cx="48" cy="48" r="40"/>
+              <circle class="ring-fg" id="gaugeArc" cx="48" cy="48" r="40"/>
+            </svg>
+            <div class="gauge-v"><span id="pct">—</span><small>%</small></div>
+          </div>
+          <div class="gauge-l">留下占比</div>
+          <div class="gauge-s" id="gaugeS">—</div>
+        </div>
+      </section>
+
+      <div class="banner" id="banner" hidden></div>
+
+      <!-- 六张阶段卡：全市场 + 五关 -->
+      <section>
+        <div class="sec-head">
+          <h3>五关漏斗</h3>
+          <span class="sub">按默认阈值把全市场跑一遍，数字来自真实快照</span>
+        </div>
+        <div class="stat-grid" id="statGrid"></div>
+      </section>
+
+      <!-- 结果表 -->
+      <section class="card">
+        <div class="card-head">
+          <h2>结果</h2>
+          <span class="sub" id="resultCount">—</span>
+          <span class="sp"></span>
+          <div class="seg" id="pageSize" role="group" aria-label="每页条数">
+            <button data-size="50">50</button>
+            <button data-size="100" class="on">100</button>
+            <button data-size="200">200</button>
+          </div>
+          <button class="btn btn-sm" id="btnCols">
+            <svg class="ic ic-sm" data-ic="columns" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+            显示列
+          </button>
+          <button class="btn btn-sm" id="btnExport">
+            <svg class="ic ic-sm" data-ic="export" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+            导出 CSV
+          </button>
+        </div>
+        <div class="table-wrap">
+          <table id="table">
+            <thead id="thead"></thead>
+            <tbody id="tbody"></tbody>
+          </table>
+          <div class="empty-state" id="emptyState" hidden>
+            没有股票满足当前条件。放宽或删掉一个条件试试
+          </div>
+        </div>
+        <div class="card-foot">
+          <span id="status">—</span>
+          <span class="sp"></span>
+          <div class="pager">
+            <button class="btn btn-sm" id="btnPrev">
+              <svg class="ic ic-sm" data-ic="prev" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+              上一页
+            </button>
+            <span id="pageInfo" class="pager-info">—</span>
+            <button class="btn btn-sm" id="btnNext">
+              下一页
+              <svg class="ic ic-sm" data-ic="next" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+            </button>
+          </div>
+        </div>
+      </section>
+
+    </div>
+  </div>
+</div>
+
+<!-- 字段选择器 -->
+<dialog id="fieldDialog" aria-label="选择要筛选的字段">
+  <div class="dlg-head">
+    <h3>添加条件</h3>
+    <button class="chip" id="btnFieldClose" aria-label="关闭">
+      <svg class="ic ic-sm" data-ic="x" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+    </button>
+  </div>
+  <div class="dlg-body">
+    <input class="fp-search" id="fpSearch" type="text" placeholder="搜字段名" autocomplete="off" aria-label="搜字段名">
+    <div id="fpList"></div>
+  </div>
+</dialog>
+
+<!-- 显示列 -->
+<dialog id="colsDialog" aria-label="选择显示列">
+  <div class="dlg-head">
+    <h3>显示列</h3>
+    <button class="chip" id="btnColsClose" aria-label="关闭">
+      <svg class="ic ic-sm" data-ic="x" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+    </button>
+  </div>
+  <div class="dlg-body" id="colsBody"></div>
+  <div class="dlg-foot">
+    <button class="btn btn-ghost" id="btnColsDefault">恢复默认</button>
+    <button class="btn btn-ghost" id="btnColsNone">全不选</button>
+    <button class="btn btn-mint" id="btnColsOk">完成</button>
+  </div>
+</dialog>
+
+<div class="sync" id="syncPanel" hidden>
+  <div class="sync-head">
+    <span class="sync-dot" id="syncDot"></span>
+    <strong id="syncTitle">更新股价</strong>
+    <span class="sp"></span>
+    <button class="btn btn-ghost btn-icon" id="syncClose" aria-label="收起">
+      <svg class="ic ic-sm" data-ic="x" viewBox="0 0 24 24" fill="none" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"></svg>
+    </button>
+  </div>
+  <ol class="sync-steps" id="syncSteps"></ol>
+  <div class="sync-bar"><i id="syncBarFill"></i></div>
+  <div class="sync-foot" id="syncFoot"></div>
+</div>
+
+<script src="/static/app.js"></script>
+<script>
+"use strict";
+
+/* ══ 状态 ═══════════════════════════════════════════════════════════ */
+const S = {
+  fields: [], byKey: {}, groups: [], ops: {}, opLabels: {}, defaults: [], empty: [],
+  cols: [],
+  filters: [],          // [{field, op, value}]
+  sort: null,           // {field, dir}
+  search: "",
+  offset: 0, limit: 100,
+  universe: 0, total: 0, rows: [],
+  snapDate: "",
+  errors: {},           // 条件序号 -> 报错文本
+};
+
+/* $ / esc / isNil / fmtNum / icon 都在 /static/app.js 里，三页共用一份 */
+const nf = (n) => Number(n || 0).toLocaleString("en-US");
+
+async function api(path, opts) {
+  const r = await fetch(path, { headers: { "Content-Type": "application/json" }, ...opts });
+  if (!r.ok) {
+    let msg = `HTTP ${r.status}`;
+    try { msg = (await r.json()).detail || msg; } catch (_) {}
+    throw new Error(msg);
+  }
+  return r.json();
+}
+
+/* ══ 格式化 ═════════════════════════════════════════════════════════
+   fmtNum 在 app.js 里，签名是 fmtNum(v, fmt)：这里把字段的 f.fmt 传进去。 */
+function fmtCell(v, f) {
+  if (isNil(v)) return null;
+  if (f.dtype === "num") return fmtNum(v, f.fmt);
+  if (f.dtype === "bool") return v ? "是" : "否";
+  return String(v);
+}
+/* 涨跌才上红绿，别到处涂 */
+function toneClass(key, v) {
+  if (isNil(v)) return "";
+  if (/^(pct_chg|chg_\d+d|main_net_inflow|main_inflow_\d+d|cost_premium|target_upside)/.test(key)) {
+    const n = Number(v);
+    if (n > 0) return "up";
+    if (n < 0) return "down";
+  }
+  return "";
+}
+
+/* ══ URL hash：刷新 / 收藏能复现同一批筛选 ═══════════════════════════ */
+function saveHash() {
+  const p = new URLSearchParams();
+  if (S.cols.join() !== S.defaults.join()) p.set("cols", S.cols.join());
+  if (S.filters.length) p.set("f", JSON.stringify(S.filters));
+  if (S.sort) p.set("s", `${S.sort.field}:${S.sort.dir}`);
+  if (S.search) p.set("q", S.search);
+  if (S.offset) p.set("o", String(S.offset));
+  if (S.limit !== 100) p.set("n", String(S.limit));
+  const h = p.toString();
+  history.replaceState(null, "", h ? "#" + h : location.pathname);
+}
+function loadHash() {
+  const p = new URLSearchParams(location.hash.slice(1));
+  const f = p.get("f");
+  if (f) {
+    try {
+      const arr = JSON.parse(f);
+      if (Array.isArray(arr)) {
+        S.filters = arr.filter((x) => x && S.byKey[x.field] && S.ops[S.byKey[x.field].dtype].includes(x.op))
+                       .map((x) => ({ field: x.field, op: x.op, value: x.value ?? null }));
+      }
+    } catch (_) {}
+  }
+  const c = p.get("cols");
+  if (c) S.cols = c.split(",").filter((k) => S.byKey[k] && !S.empty.includes(k));
+  const s = p.get("s");
+  if (s && S.byKey[s.split(":")[0]]) {
+    const [field, dir] = s.split(":");
+    S.sort = { field, dir: dir === "desc" ? "desc" : "asc" };
+  }
+  S.search = p.get("q") || "";
+  S.offset = Math.max(0, parseInt(p.get("o") || "0", 10) || 0);
+  const n = parseInt(p.get("n") || "100", 10);
+  if ([50, 100, 200].includes(n)) S.limit = n;
+}
+
+/* ══ 条件面板 ═══════════════════════════════════════════════════════
+   每个条件一张卡：字段名一行，运算符 + 值一行。
+   运算符随字段类型变（数字能「介于」，文字能「包含」），值控件也随运算符变
+   （「介于」两个框、「为空」不要框）。 */
+const NO_VALUE = new Set(["is_null", "not_null"]);
+
+function defaultOp(f) { return f.dtype === "str" ? "eq" : "gt"; }
+
+function addCondition(field) {
+  const f = S.byKey[field];
+  if (!f) return;
+  S.filters.push({ field, op: defaultOp(f), value: null });
+  S.offset = 0;
+  renderPanel();
+  refresh();
+}
+
+function removeCondition(i) {
+  S.filters.splice(i, 1);
+  delete S.errors[i];
+  S.offset = 0;
+  renderPanel();
+  refresh();
+}
+
+function setOp(i, op) {
+  const c = S.filters[i];
+  c.op = op;
+  // 换运算符时值形态会变（单值 ↔ 双值 ↔ 无值），旧的直接丢掉免得后端报错
+  if (NO_VALUE.has(op)) c.value = null;
+  else if (op === "between") c.value = [null, null];
+  else if (op === "in") c.value = [];
+  else if (Array.isArray(c.value)) c.value = null;
+  S.offset = 0;
+  renderPanel();
+  refresh();
+}
+
+function setValue(i, v, which) {
+  const c = S.filters[i];
+  if (c.op === "between") {
+    const cur = Array.isArray(c.value) ? c.value.slice() : [null, null];
+    cur[which] = v === "" ? null : v;
+    c.value = cur;
+  } else if (c.op === "in") {
+    c.value = String(v).split(/[,，\s]+/).map((s) => s.trim()).filter(Boolean);
+  } else {
+    c.value = v === "" ? null : v;
+  }
+  S.offset = 0;
+  scheduleRefresh();
+}
+
+function valueInputs(c, f, i) {
+  if (NO_VALUE.has(c.op)) return "";
+  const unit = f.unit ? `<span class="unit">${esc(f.unit)}</span>` : "";
+  const ph = f.dtype === "date" ? "" : "值";
+  // placeholder 不是可访问名字：读屏器对下面这几个框只会念「编辑框」，
+  // 同一张卡里的运算符 <select> 有 aria-label，这几个也补上。
+  const name = (suffix = "") => `aria-label="${esc(f.label)} 的值${suffix}"`;
+  if (c.op === "between") {
+    const [lo, hi] = Array.isArray(c.value) ? c.value : [null, null];
+    const t = f.dtype === "date" ? "date" : "number";
+    return `<input type="${t}" data-i="${i}" data-w="0" value="${esc(lo ?? "")}" placeholder="从" step="any" ${name("（从）")}>
+            <span class="unit">~</span>
+            <input type="${t}" data-i="${i}" data-w="1" value="${esc(hi ?? "")}" placeholder="到" step="any" ${name("（到）")}>${unit}`;
+  }
+  if (c.op === "in") {
+    const v = Array.isArray(c.value) ? c.value.join(", ") : "";
+    return `<input type="text" data-i="${i}" value="${esc(v)}" placeholder="多个值用逗号隔开" ${name()}>`;
+  }
+  if (f.dtype === "bool") {
+    const v = c.value === null || c.value === "" ? "" : String(c.value);
+    return `<select data-i="${i}" ${name()}>
+      <option value=""${v === "" ? " selected" : ""}>请选择</option>
+      <option value="true"${v === "true" ? " selected" : ""}>是</option>
+      <option value="false"${v === "false" ? " selected" : ""}>否</option>
+    </select>`;
+  }
+  const t = f.dtype === "date" ? "date" : (f.dtype === "num" ? "number" : "text");
+  const step = f.dtype === "num" ? ' step="any"' : "";
+  return `<input type="${t}" data-i="${i}" value="${esc(c.value ?? "")}" placeholder="${ph}"${step} ${name()}>${unit}`;
+}
+
+function renderPanel() {
+  const n = S.filters.length;
+  $("condCount").hidden = n === 0;
+  $("condCount").textContent = String(n);
+  $("filterBadge").hidden = n === 0;
+  $("filterBadge").textContent = String(n);
+  $("btnClear").disabled = n === 0;
+
+  if (!n) {
+    $("panelBody").innerHTML = `<div class="side-empty">
+      还没有条件。<br>点下面的「添加条件」，自己挑字段、定范围
+    </div>`;
+    return;
+  }
+
+  $("panelBody").innerHTML = S.filters.map((c, i) => {
+    const f = S.byKey[c.field];
+    const ops = S.ops[f.dtype] || [];
+    const err = S.errors[i];
+    return `<div class="cond">
+      <div class="cond-top">
+        <span class="cond-name">${esc(f.label)}<small>${esc(f.group)}</small></span>
+        <span class="sp"></span>
+        <button class="chip" data-del="${i}" aria-label="删除条件 ${esc(f.label)}">${icon("x")}</button>
+      </div>
+      <div class="cond-row">
+        <select data-op="${i}" aria-label="${esc(f.label)} 的比较方式">
+          ${ops.map((o) => `<option value="${o}"${o === c.op ? " selected" : ""}>${esc(S.opLabels[o] || o)}</option>`).join("")}
+        </select>
+        ${valueInputs(c, f, i)}
+      </div>
+      ${err ? `<div class="cond-err">${esc(err)}</div>` : ""}
+    </div>`;
+  }).join("");
+}
+
+/* ══ 字段选择器 ═════════════════════════════════════════════════════ */
+function renderFieldPicker(q = "") {
+  const used = new Set(S.filters.map((c) => c.field));
+  const kw = q.trim().toLowerCase();
+  const html = S.groups.map((g) => {
+    const items = S.fields.filter((f) => f.group === g
+      && (!kw || f.label.toLowerCase().includes(kw) || f.key.toLowerCase().includes(kw)));
+    if (!items.length) return "";
+    return `<div class="fp-group"><h4>${esc(g)}</h4>${items.map((f) => {
+      const nodata = S.empty.includes(f.key);
+      const cls = nodata ? "nodata" : (used.has(f.key) ? "used" : "");
+      return `<button class="fp-item ${cls}" data-field="${esc(f.key)}"${nodata ? " disabled" : ""}>
+        <span class="k">${esc(f.label)}</span>
+        <span class="u">${esc(f.unit || "")}</span>
+      </button>`;
+    }).join("")}</div>`;
+  }).join("");
+  $("fpList").innerHTML = html || `<div class="side-empty">没有匹配的字段</div>`;
+}
+
+/* ══ 表格 ═══════════════════════════════════════════════════════════ */
+function renderTable() {
+  const cols = S.cols.filter((k) => S.byKey[k]);
+  $("thead").innerHTML = `<tr>${cols.map((k) => {
+    const f = S.byKey[k];
+    const sorted = S.sort && S.sort.field === k;
+    const g = sorted ? (S.sort.dir === "asc" ? "↑" : "↓") : "";
+    const left = f.dtype === "str" || f.dtype === "date";
+    // 表头原来只靠 th 上的 click 事件排序：鼠标能用，键盘 Tab 不到、读屏器也不知道
+    // 这一列能排序。改成 th > button，theme.css 里现成的 thead th button 样式正好接上。
+    const ariaSort = sorted ? (S.sort.dir === "asc" ? "ascending" : "descending") : "none";
+    return `<th class="sortable${left ? " left" : ""}${sorted ? " sorted" : ""}" scope="col" aria-sort="${ariaSort}">
+      <button type="button" data-sort="${esc(k)}" title="${esc(f.desc || f.label)}">${esc(f.label)}<span class="g" aria-hidden="true">${g}</span></button></th>`;
+  }).join("")}</tr>`;
+
+  if (!S.rows.length) {
+    $("tbody").innerHTML = "";
+    $("table").hidden = true;
+    $("emptyState").hidden = false;
+  } else {
+    $("table").hidden = false;
+    $("emptyState").hidden = true;
+    $("tbody").innerHTML = S.rows.map((r) => {
+      const tds = cols.map((k) => {
+        const f = S.byKey[k];
+        const v = r[k];
+        const txt = fmtCell(v, f);
+        const left = f.dtype === "str" || f.dtype === "date";
+        const tone = toneClass(k, v);
+        return `<td class="${left ? "left" : ""} ${tone}">${txt === null ? '<span class="nil">—</span>' : esc(txt)}</td>`;
+      }).join("");
+      return `<tr class="rowlink" data-sym="${esc(r.symbol)}" tabindex="0">${tds}</tr>`;
+    }).join("");
+  }
+
+  const from = S.total ? S.offset + 1 : 0;
+  const to = Math.min(S.offset + S.limit, S.total);
+  $("status").textContent = S.total
+    ? `显示第 ${from}–${to} 条，共 ${nf(S.total)} 条`
+    : "0 条";
+  $("resultCount").textContent = S.total ? `${nf(S.total)} 条` : "0 条";
+  $("pageInfo").textContent = S.total ? `${Math.floor(S.offset / S.limit) + 1} / ${Math.ceil(S.total / S.limit)}` : "—";
+  $("btnPrev").disabled = S.offset <= 0;
+  $("btnNext").disabled = S.offset + S.limit >= S.total;
+  document.querySelectorAll("#pageSize button").forEach((b) => {
+    b.classList.toggle("on", +b.dataset.size === S.limit);
+  });
+}
+
+/* ══ 标题区：一句话说清这张表现在是什么 ═════════════════════════════
+   没条件时不能说「留下 N 只」—— 那句话只在真的筛过之后才成立。 */
+const RING_C = 2 * Math.PI * 40;
+
+function renderHero() {
+  const u = S.universe, t = S.total;
+  // 值还没填的条件不算数 —— 否则加一个空条件就会变成「从 5582 只里，留下 5582 只」，
+  // 看着像筛过了其实一条都没筛。
+  const bad = Object.keys(S.errors || {}).length;
+  const n = S.filters.length - bad;
+  const pct = u ? t / u * 100 : 0;
+
+  if (!u) {
+    $("heroH").textContent = "快照还没就绪";
+    $("heroP").textContent = "点右上角「刷新快照」，或者先看「数据进度」里回填到哪一步了。";
+  } else if (!n && !S.search) {
+    $("heroH").innerHTML = `全市场 <b>${nf(u)}</b> 只，都在这张表里。`;
+    $("heroP").textContent = bad
+      ? "左边有条件还没填值，填完才会筛。下面的「五关漏斗」是最常用的一套筛法。"
+      : "左边还没加筛选条件。下面的「五关漏斗」是最常用的一套筛法，可以照着它自己配一遍。";
+  } else {
+    $("heroH").innerHTML = `从 <b>${nf(u)}</b> 只里，留下 <b class="hl">${nf(t)}</b> 只。`;
+    const parts = [`${n} 个筛选条件`];
+    if (S.search) parts.push(`搜索「${S.search}」`);
+    if (bad) parts.push(`另有 ${bad} 个条件没填值`);
+    $("heroP").textContent = `当前按 ${parts.join(" + ")}筛出来的结果。`;
+  }
+
+  // 小数位跟着量级走：环只有 72~96px，固定 1 位的话「100.0」会把环撑破。
+  // ≥10 写整数，≥1 写 1 位，再小才写 2 位（0.46% 这种要看得出差别）。
+  const digits = pct >= 10 ? 0 : pct >= 1 ? 1 : 2;
+  $("pct").textContent = u ? pct.toFixed(digits) : "—";
+  $("gaugeS").textContent = u ? `${nf(t)} / ${nf(u)}` : "—";
+  const arc = $("gaugeArc");
+  arc.style.strokeDasharray = RING_C;
+  arc.style.strokeDashoffset = RING_C * (1 - Math.min(100, pct) / 100);
+}
+
+/* ══ 五关漏斗：六张阶段卡 ═══════════════════════════════════════════
+   数字全部来自 GET /api/funnel?counts_only=1，不在前端算。
+   counts_only 让后端只回计数 —— 否则要为了 6 个数字传 1000 多行淘汰名单。
+   六个阶段的图标在 app.js 的 IC 表里，键名是 funnel_<round_key>。 */
+/* 卡片标题要短，完整名字挂在 title 里 */
+const FUNNEL_SHORT = {
+  dividend_yield: "股息率",
+  payout_ratio_fy: "派息率",
+  fcf: "自由现金流",
+  div_years: "连续分红",
+  div_growth_years: "连续增长",
+};
+const FUNNEL_TINTS = ["mint", "blue", "orange", "green", "violet", "amber"];
+const OP_SYM = { gt: ">", gte: "≥", lt: "<", lte: "≤", eq: "=", ne: "≠" };
+
+function fmtRule(r) {
+  const v = Number(r.threshold);
+  const s = Number.isInteger(v) ? String(v) : v.toFixed(1);
+  const u = r.unit ? (/^[一-龥]/.test(r.unit) ? " " + r.unit : r.unit) : "";
+  return `${OP_SYM[r.op] || r.op_label} ${s}${u}`;
+}
+
+function renderFunnel(fn) {
+  const rounds = fn.rounds || [];
+  const cards = [{
+    key: "universe", title: "全市场", out: fn.total || 0, in: fn.total || 0,
+    elim: 0, rule: "起点 · 全部 A 股", tint: "mint",
+  }].concat(rounds.map((r, i) => ({
+    key: r.round_key, title: FUNNEL_SHORT[r.round_key] || r.title,
+    out: r.out_count, in: r.in_count, elim: r.eliminated_total,
+    rule: fmtRule(r), tint: FUNNEL_TINTS[(i + 1) % FUNNEL_TINTS.length],
+    full: r.title,
+  })));
+
+  $("statGrid").innerHTML = cards.map((c) => {
+    const pct = c.in ? c.out / c.in * 100 : 0;
+    const sub = c.key === "universe" ? c.rule : `淘汰 ${nf(c.elim)} 只 · ${esc(c.rule)}`;
+    return `<div class="stat" data-tint="${c.tint}">
+      <div class="stat-top">
+        <span class="stat-ic">${icon(IC["funnel_" + c.key] ? "funnel_" + c.key : "funnel_universe", "")}</span>
+        <span class="stat-t" title="${esc(c.full || c.title)}">${esc(c.title)}</span>
+      </div>
+      <div class="stat-v"><b>${nf(c.out)}</b><small>只</small></div>
+      <div class="stat-s" title="${esc(sub)}">${c.key === "universe" ? esc(sub) : sub}</div>
+      <div class="stat-bar"><i style="width:${Math.min(100, pct).toFixed(2)}%"></i></div>
+    </div>`;
+  }).join("");
+}
+
+async function loadFunnel() {
+  try {
+    renderFunnel(await api("/api/funnel?counts_only=1"));
+  } catch (e) {
+    $("statGrid").innerHTML = `<div class="funnel-err">五关漏斗算不出来：${esc(e.message)}</div>`;
+  }
+}
+
+/* ══ 取数 ═══════════════════════════════════════════════════════════
+   条件不完整（值还没填）时不发给后端 —— 后端会把 null 当成「等于 null」，
+   结果变成 0 条，人会以为自己把条件填错了。 */
+function cleanFilters() {
+  const out = [];
+  S.errors = {};
+  S.filters.forEach((c, i) => {
+    const f = S.byKey[c.field];
+    if (NO_VALUE.has(c.op)) { out.push({ field: c.field, op: c.op, value: null }); return; }
+    if (c.op === "between") {
+      const [lo, hi] = Array.isArray(c.value) ? c.value : [null, null];
+      if (isNil(lo) || isNil(hi)) { S.errors[i] = "「介于」要填两个值"; return; }
+      out.push({ field: c.field, op: c.op, value: [lo, hi] }); return;
+    }
+    if (c.op === "in") {
+      const arr = Array.isArray(c.value) ? c.value : [];
+      if (!arr.length) { S.errors[i] = "「属于」至少要一个值"; return; }
+      out.push({ field: c.field, op: c.op, value: arr }); return;
+    }
+    if (isNil(c.value)) { S.errors[i] = "还没填值"; return; }
+    out.push({ field: c.field, op: c.op, value: c.value });
+  });
+  return out;
+}
+
+let reqSeq = 0;
+async function refresh() {
+  const filters = cleanFilters();
+  renderPanel();          // 把「还没填值」这类提示画出来
+  saveHash();
+  const seq = ++reqSeq;
+  try {
+    const res = await api("/api/screen", {
+      method: "POST",
+      body: JSON.stringify({
+        fields: S.cols.filter((k) => S.byKey[k]),
+        filters, sort: S.sort, search: S.search,
+        limit: S.limit, offset: S.offset,
+      }),
+    });
+    if (seq !== reqSeq) return;      // 有更新的请求发出去了，丢弃这次
+    S.rows = res.rows; S.total = res.total;
+    $("banner").hidden = true;
+    renderHero(); renderTable();
+  } catch (e) {
+    if (seq !== reqSeq) return;
+    $("banner").hidden = false;
+    $("banner").textContent = "筛选出错：" + e.message;
+    S.rows = []; S.total = 0;
+    renderHero(); renderTable();
+  }
+}
+
+let timer = null;
+function scheduleRefresh() { clearTimeout(timer); timer = setTimeout(refresh, 260); }
+
+/* ══ 显示列 ═════════════════════════════════════════════════════════ */
+function renderColsDialog() {
+  const cur = new Set(S.cols);
+  $("colsBody").innerHTML = `<div class="col-grid">${S.fields
+    .filter((f) => !S.empty.includes(f.key))
+    .map((f) => `<label class="col-item">
+      <input type="checkbox" value="${esc(f.key)}"${cur.has(f.key) ? " checked" : ""}>
+      <span>${esc(f.label)}</span>
+    </label>`).join("")}</div>`;
+}
+
+/* ══ 快照信息：边栏脚 + 标题区 ══════════════════════════════════════ */
+function applyOverview(ov) {
+  S.universe = ov.rows || 0;
+  S.snapDate = ov.ready ? (ov.date || "") : "";
+  $("snapInfo").textContent = S.snapDate || "未就绪";
+  $("heroPill").textContent = S.snapDate ? `快照 ${S.snapDate}` : "快照未就绪";
+}
+
+/* ══ 初始化 ═════════════════════════════════════════════════════════ */
+const WD = ["日", "一", "二", "三", "四", "五", "六"];
+function todayLabel() {
+  const d = new Date();
+  return `${d.getFullYear()}年${d.getMonth() + 1}月${d.getDate()}日 周${WD[d.getDay()]}`;
+}
+
+async function init() {
+  $("dateText").textContent = todayLabel();
+  $("heroDate").textContent = todayLabel().replace(/年|月/g, ".").replace("日 ", " · ");
+
+  const [fd, ov] = await Promise.all([api("/api/fields"), api("/api/overview")]);
+  S.fields = fd.fields; S.byKey = Object.fromEntries(fd.fields.map((f) => [f.key, f]));
+  S.groups = fd.groups; S.ops = fd.ops; S.opLabels = fd.op_labels;
+  S.defaults = fd.defaults; S.empty = fd.empty || [];
+  S.cols = S.defaults.slice();
+  applyOverview(ov);
+  if (ov.ready && ov.warnings && ov.warnings.length) {
+    $("banner").hidden = false;
+    $("banner").textContent = ov.warnings.join("；");
+  }
+
+  loadHash();
+  $("search").value = S.search;
+  renderPanel();
+  renderFieldPicker();
+  await refresh();
+  loadFunnel();          // 漏斗和表格互不依赖，漏斗失败不该拖垮整页
+}
+
+/* ══ 事件 ═══════════════════════════════════════════════════════════ */
+$("panelBody").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-del]");
+  if (b) removeCondition(+b.dataset.del);
+});
+$("panelBody").addEventListener("change", (e) => {
+  const t = e.target;
+  if (t.dataset.op != null) { setOp(+t.dataset.op, t.value); return; }
+  if (t.dataset.i != null && t.tagName === "SELECT") { setValue(+t.dataset.i, t.value); return; }
+});
+$("panelBody").addEventListener("input", (e) => {
+  const t = e.target;
+  if (t.dataset.i == null || t.tagName === "SELECT") return;
+  setValue(+t.dataset.i, t.value, t.dataset.w != null ? +t.dataset.w : undefined);
+});
+
+$("btnAdd").addEventListener("click", () => { $("fpSearch").value = ""; renderFieldPicker(); $("fieldDialog").showModal(); $("fpSearch").focus(); });
+$("btnFieldClose").addEventListener("click", () => $("fieldDialog").close());
+$("fpSearch").addEventListener("input", (e) => renderFieldPicker(e.target.value));
+$("fpList").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-field]");
+  if (!b || b.disabled) return;
+  addCondition(b.dataset.field);
+  $("fieldDialog").close();
+});
+$("fieldDialog").addEventListener("click", (e) => { if (e.target === $("fieldDialog")) $("fieldDialog").close(); });
+
+$("btnClear").addEventListener("click", () => { S.filters = []; S.errors = {}; S.offset = 0; renderPanel(); refresh(); });
+
+/* 抽屉的开关、aria-expanded、焦点进面板、Escape 都在 /static/app.js 的 initDrawer() 里，
+   页面只负责在 app.js 之后启动自己的数据。 */
+
+$("search").addEventListener("input", (e) => { S.search = e.target.value.trim(); S.offset = 0; scheduleRefresh(); });
+
+$("thead").addEventListener("click", (e) => {
+  // data-sort 现在挂在 th 里的 button 上；button 自带 Enter / 空格触发 click，
+  // 所以这一段不用再单独监听 keydown。
+  const b = e.target.closest("[data-sort]");
+  if (!b) return;
+  const k = b.dataset.sort;
+  if (S.sort && S.sort.field === k) S.sort = { field: k, dir: S.sort.dir === "asc" ? "desc" : "asc" };
+  else S.sort = { field: k, dir: "desc" };
+  S.offset = 0;
+  refresh();
+});
+
+const openStock = (sym) => {
+  // 详情页的「返回列表」靠 document.referrer 还原筛选状态，但浏览器会把 URL 里的
+  // #hash 从 referrer 里剥掉 —— 漏斗条件全存在 hash 里，referrer 只剩一个光秃秃的
+  // 「/」，回去就等于重新筛一遍。所以跳走前把完整地址（含 hash）存进 sessionStorage，
+  // 详情页优先读它。2026-12-10 修。
+  try { sessionStorage.setItem("screener_return", location.pathname + location.search + location.hash); } catch (_) {}
+  location.href = "/stock/" + encodeURIComponent(sym);
+};
+$("tbody").addEventListener("click", (e) => {
+  const tr = e.target.closest("[data-sym]");
+  if (tr) openStock(tr.dataset.sym);
+});
+$("tbody").addEventListener("keydown", (e) => {
+  if (e.key !== "Enter" && e.key !== " ") return;
+  const tr = e.target.closest("[data-sym]");
+  if (!tr) return;
+  e.preventDefault();
+  openStock(tr.dataset.sym);
+});
+
+$("btnPrev").addEventListener("click", () => { S.offset = Math.max(0, S.offset - S.limit); refresh(); });
+$("btnNext").addEventListener("click", () => { S.offset += S.limit; refresh(); });
+
+$("pageSize").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-size]");
+  if (!b) return;
+  S.limit = +b.dataset.size; S.offset = 0;
+  refresh();
+});
+
+$("btnCols").addEventListener("click", () => { renderColsDialog(); $("colsDialog").showModal(); });
+$("btnColsClose").addEventListener("click", () => $("colsDialog").close());
+$("btnColsOk").addEventListener("click", () => {
+  const picked = [...$("colsBody").querySelectorAll("input:checked")].map((i) => i.value);
+  if (!picked.length) { alert("至少留一列"); return; }
+  S.cols = picked; S.offset = 0;
+  $("colsDialog").close();
+  refresh();
+});
+$("btnColsDefault").addEventListener("click", () => {
+  S.cols = S.defaults.slice(); S.offset = 0;
+  $("colsDialog").close(); refresh();
+});
+$("btnColsNone").addEventListener("click", () => {
+  $("colsBody").querySelectorAll("input").forEach((i) => { i.checked = false; });
+});
+
+$("btnExport").addEventListener("click", async () => {
+  try {
+    const r = await fetch("/api/export.csv", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        fields: S.cols.filter((k) => S.byKey[k]),
+        filters: cleanFilters(), sort: S.sort, search: S.search, limit: 100000, offset: 0,
+      }),
+    });
+    if (!r.ok) throw new Error((await r.json()).detail || `HTTP ${r.status}`);
+    const blob = await r.blob();
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(blob);
+    a.download = `选股_${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(a.href);
+  } catch (e) {
+    $("banner").hidden = false;
+    $("banner").textContent = "导出失败：" + e.message;
+  }
+});
+
+$("btnRefresh").addEventListener("click", async () => {
+  const b = $("btnRefresh");
+  b.disabled = true;
+  try {
+    await api("/api/refresh", { method: "POST", body: JSON.stringify({}) });
+    applyOverview(await api("/api/overview"));
+    await refresh();
+    loadFunnel();
+  } catch (e) {
+    $("banner").hidden = false;
+    $("banner").textContent = "刷新失败：" + e.message;
+  } finally {
+    b.disabled = false;
+  }
+});
+
+/* ══ 更新股价 ═══════════════════════════════════════════════════════
+   POST /api/sync-quotes 立刻返回，同步在后台跑；这里轮询 GET /api/sync-status。
+   三步：实时行情 → 补齐缺口 → 重建快照。
+   「补齐缺口」按交易日算，不是按「上次点的时间」算：缺口日期来自湖的
+   trading_calendar（湖最后一根 ~ 今天），所以今天没点、明天点，漏掉的
+   那两天会一次性补上。缺口里的 OHLCV 直接从实时行情搬（0 个网络请求），
+   行情里没有的日子才逐票发新浪 K 线。 */
+const SYNC_STEPS = [
+  { key: "quotes", label: "实时行情", hint: "约 27 秒" },
+  { key: "tail", label: "补齐缺口", hint: "通常瞬间" },
+  { key: "snapshot", label: "重建快照", hint: "几十秒" },
+];
+let syncTimer = null;
+
+/* 把 ["2026-12-09","2026-12-10"] 压成 "12-09、12-10"，超过 3 个就只报个数 */
+function fmtGap(gap) {
+  if (!gap || !gap.length) return "";
+  if (gap.length <= 3) return gap.map((d) => String(d).slice(5)).join("、");
+  return gap.length + " 个交易日";
+}
+
+function renderSync(st) {
+  $("syncPanel").hidden = false;
+  const state = st.state || "idle";
+  const idx = st.stage_index ?? -1;
+  const dot = $("syncDot");
+  dot.className = "sync-dot" + (state === "running" ? " run"
+    : state === "done" ? " ok" : state === "failed" ? " err" : "");
+  const tl = st.tail || {};
+  const gapTxt = fmtGap(tl.gap);
+
+  $("syncSteps").innerHTML = SYNC_STEPS.map((s, i) => {
+    const fin = state === "done" || i < idx;
+    const cls = fin ? "done" : (i === idx ? "on" : "");
+    let d = s.hint;
+    if (s.key === "tail") {
+      if (gapTxt) d = "缺 " + gapTxt;
+      if (tl.total && state === "running" && i === idx) {
+        d = (tl.done || 0).toLocaleString() + " / " + tl.total.toLocaleString();
+      } else if (state === "done" && tl.rows != null) {
+        d = tl.rows ? "补了 " + tl.rows.toLocaleString() + " 行" : "无需补";
+        if (tl.halted) d += "，停牌 " + tl.halted + " 只";
+      }
+    }
+    return '<li class="' + cls + '"><span class="n">' + (fin ? "✓" : i + 1) + "</span>"
+      + '<span class="t">' + s.label + '</span><span class="d">' + esc(d) + "</span></li>";
+  }).join("");
+
+  let pct = 0;
+  if (state === "done") pct = 100;
+  else if (st.stage === "tail" && tl.total) {
+    pct = Math.round((tl.done || 0) / tl.total * 100);
+  } else if (state === "running") {
+    pct = Math.max(2, Math.round(idx / SYNC_STEPS.length * 100));
+  }
+  $("syncBarFill").style.width = pct + "%";
+
+  const foot = $("syncFoot");
+  foot.className = "sync-foot" + (state === "failed" ? " err" : "");
+  if (state === "failed") foot.textContent = st.error || st.message || "同步失败";
+  else if (state === "done") {
+    const t = st.tables || {};
+    const upTo = t.tail && t.tail.max_date;
+    foot.textContent = (st.message || "同步完成")
+      + (upTo ? "，行情到 " + upTo : "");
+  }
+  else if (st.stage === "tail" && tl.eta_s) {
+    const m = Math.floor(tl.eta_s / 60), sec = Math.round(tl.eta_s % 60);
+    foot.textContent = "预计还要 " + m + " 分 " + sec + " 秒";
+  } else foot.textContent = st.message || "";
+}
+
+function stopSync() {
+  clearInterval(syncTimer);
+  syncTimer = null;
+  $("btnSync").disabled = false;
+}
+
+async function pollSync() {
+  let st;
+  try { st = await api("/api/sync-status"); }
+  catch (e) { $("syncFoot").className = "sync-foot err";
+              $("syncFoot").textContent = "读进度失败：" + e.message; return; }
+  renderSync(st);
+  if (st.state !== "done" && st.state !== "failed") return;
+
+  stopSync();
+  if (st.state === "done") {
+    try {
+      applyOverview(await api("/api/overview"));
+      await refresh();
+      loadFunnel();
+    } catch (e) {
+      $("syncFoot").className = "sync-foot err";
+      $("syncFoot").textContent = "同步完了但刷新页面失败：" + e.message;
+    }
+  }
+}
+
+$("btnSync").addEventListener("click", async () => {
+  const b = $("btnSync");
+  b.disabled = true;
+  try {
+    await api("/api/sync-quotes", { method: "POST", body: JSON.stringify({}) });
+  } catch (e) {
+    b.disabled = false;
+    $("syncPanel").hidden = false;
+    $("syncDot").className = "sync-dot err";
+    $("syncSteps").innerHTML = "";
+    $("syncFoot").className = "sync-foot err";
+    $("syncFoot").textContent = e.message;
+    return;
+  }
+  $("syncPanel").hidden = false;
+  $("syncDot").className = "sync-dot run";
+  $("syncSteps").innerHTML = "";
+  $("syncBarFill").style.width = "2%";
+  $("syncFoot").className = "sync-foot";
+  $("syncFoot").textContent = "已启动…";
+  clearInterval(syncTimer);
+  syncTimer = setInterval(pollSync, 2000);
+  pollSync();
+});
+
+$("syncClose").addEventListener("click", () => { $("syncPanel").hidden = true; });
+
+/* 页面打开时如果上次同步还在跑，接着显示进度 */
+api("/api/sync-status").then((st) => {
+  if (st.state === "running") {
+    $("btnSync").disabled = true;
+    renderSync(st);
+    syncTimer = setInterval(pollSync, 2000);
+  }
+}).catch(() => {});
+
+init().catch((e) => {
+  $("banner").hidden = false;
+  $("banner").textContent = "初始化失败：" + e.message;
+});
+</script>
+</body>
+</html>

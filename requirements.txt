@@ -1,0 +1,82 @@
+# 选股系统依赖清单
+# 版本号来自 2026-12-16 实测的 `.venv/bin/python -m pip freeze`，全部用 == 锁死，方便半年后复现。
+#
+# 分组依据是「谁真的 import 了它」（grep web/ 和 scripts/ 的实际 import 语句），不是 pip list 抄全集：
+#   - web/ 只 import duckdb / fastapi / pydantic / uvicorn（外加标准库）
+#   - scripts/ 只 import duckdb / akshare / pandas / cnequity（外加标准库）
+#   - 其余的包一个都没被项目代码 import，全是上面这几个拉进来的间接依赖，
+#     所以它们只作为「可复现的锁版本」列在各自的间接依赖段里。
+#
+# 只跑网页服务：装第一组（运行必需）就够。
+# 要跑 scripts/（抓行情、建快照、回填）：第二组（仅数据采集）也必须装。
+# 装法：python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
+
+# ─────────────────────────────────────────────────────────────
+# 一、运行必需（web/ 直接 import）
+# ─────────────────────────────────────────────────────────────
+duckdb==2.0.1            # 全部数据访问：web/snapshot.py、detail.py、progress.py、app.py 都 import duckdb
+fastapi==0.165.2         # web/app.py：FastAPI / HTTPException / Query / FileResponse / StaticFiles
+pydantic==2.14.4         # web/app.py：请求体的 BaseModel / Field 校验
+uvicorn==0.56.0          # web/app.py 的 __main__ 里 `import uvicorn`；实际启动命令就是 `python -m uvicorn web.app:app`
+
+# 运行必需的间接依赖（pip 会跟着上面自动装；这里锁版本只是为了可复现，不必单独理解）
+annotated-doc==0.0.7     # fastapi 0.165 的依赖
+annotated-types==0.8.0   # pydantic 的依赖
+anyio==4.16.0            # starlette 的依赖（异步运行时）
+click==8.5.1             # uvicorn 的依赖（命令行解析）
+h11==0.16.0              # uvicorn 的依赖（纯 Python HTTP 实现，没装 uvloop/httptools）
+idna==3.21               # anyio 的依赖
+opentelemetry-api==1.46.1  # fastapi 0.165 的依赖（遥测接口，未接 exporter）
+pydantic_core==2.50.5    # pydantic 的 Rust 内核
+starlette==1.10.0        # fastapi 的 ASGI 底座，StaticFiles 来自它
+typing_extensions==4.16.0  # pydantic / starlette 的依赖
+typing-inspection==0.4.5   # pydantic 的依赖
+
+# ─────────────────────────────────────────────────────────────
+# 二、仅数据采集（只有 scripts/ import，网页服务用不到）
+# ─────────────────────────────────────────────────────────────
+akshare==1.20.75         # scripts/fetch_ext.py、fetch_repurchase.py、fetch_dividend_bulk.py：抓扩展表/回购/分红
+cnequity==0.27.0         # scripts/patch_cnequity.py（给 cne 打补丁）；scripts/backfill_core.sh 里的 `cne` 命令也来自它
+pandas==3.1.2            # scripts/fetch_ext.py、fetch_dividend_bulk.py：AKShare 返回的 DataFrame 落库前整形
+
+# 采集链路的间接依赖（同样只是为了锁版本；snownlp / pypdf / openpyxl / polars 等
+# 项目代码里没有任何 import，它们是 akshare / cnequity 拉进来的）
+baostock==0.9.4          # cnequity 的行情数据源之一
+beautifulsoup4==4.15.0   # akshare 解析网页
+certifi==2026.11.20      # requests / httpx 的根证书
+cffi==2.1.1              # curl_cffi / cryptography 的底层
+charset-normalizer==3.5.3  # requests 的编码探测
+curl_cffi==0.17.0        # akshare 的浏览器指纹 HTTP 客户端
+et_xmlfile==2.0.0        # openpyxl 的依赖
+html5lib==1.1            # pandas.read_html 的解析器之一
+httpcore==1.0.9          # httpx 的底层
+httpx==0.29.0            # akshare 的 HTTP 客户端之一
+lxml==6.2.1              # akshare / pandas 的 XML·HTML 解析
+mini-racer==0.14.1       # akshare 执行页面内 JS 的引擎
+numpy==2.5.5             # pandas 的数值底座
+openpyxl==3.1.5          # pandas 读写 xlsx（akshare 读研报/公告类接口会用到）
+polars==2.2.0            # cnequity 的 DataFrame 引擎
+polars-runtime-32==2.2.0 # polars 的运行时（32 位索引）
+pyarrow==26.0.1          # polars / duckdb 读写 parquet 的列式内存格式
+pycparser==3.12          # cffi 生成的胶水代码
+pypdf==7.3.1             # akshare 解析 PDF 公告
+python-dateutil==4.0.0   # pandas 的日期解析
+PyYAML==6.0.4            # akshare 的配置读取
+requests==2.34.2         # akshare / baostock 的 HTTP 客户端
+six==1.17.0              # python-dateutil 的依赖
+snownlp==0.12.3          # akshare 的中文情感分析（项目里没人用）
+soupsieve==4.1.4         # beautifulsoup4 的 CSS 选择器
+tqdm==4.70.1             # akshare 的进度条
+tzdata==2026.6           # pandas 的时区数据
+urllib3==2.8.0           # requests 的底层
+webencodings==0.6.1      # pandas 的编码映射表
+xlrd==2.0.2              # pandas 读老式 xls
+
+# ─────────────────────────────────────────────────────────────
+# 三、故意不写进来的
+# ─────────────────────────────────────────────────────────────
+# cryptography==51.0.1   # venv 里有，但既不在运行必需闭包也不在采集闭包里，
+#                        # 也没有任何项目代码 import —— 多半是历史上手动装的，可以删。
+# python-docx            # docs/build_report_docx.py 需要它，但 .venv 里没有（当前根本跑不了那个脚本）；
+#                        # docs/ 不在本次工程地基范围内，所以没列。要跑它得另装。
+# pytest                # .venv 里没有，本次也不装：tests/ 用标准库 unittest 写。
