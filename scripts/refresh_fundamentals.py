@@ -28,6 +28,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 STATE = ROOT / "data/ext/logs/fundamentals-sync.json"
+DATA_ROOT = ROOT / "data/cnequity-demo"
 CONFIG = ROOT / "configs/cnequity.demo.toml"
 if not CONFIG.exists():
     CONFIG = ROOT / "configs/cnequity.toml"
@@ -71,6 +72,53 @@ def _env_start(current: dict) -> str:
     return os.environ.get("FUNDAMENTALS_START", "2025-01-01")
 
 
+def _cne_cmd() -> list[str]:
+    """cnequity 的命令行入口是 console script `cne`（= cnequity.cli.main:cli）。
+
+    ⚠️ 不能写 `python -m cnequity.cli`：cnequity.cli 是个包、没有 __main__.py，
+    会报 "No module named cnequity.cli.__main__"（线上第一次点按钮就是这么挂的）。
+    pip 把 `cne` 装在 sys.executable 同目录（venv 是 .venv/bin/cne，容器里是
+    /usr/local/bin/cne）；找不到时退回 `python -c "from ... import cli; cli()"`。
+    """
+    exe = Path(sys.executable).parent / "cne"
+    if exe.exists():
+        return [str(exe)]
+    return [sys.executable, "-c", "from cnequity.cli.main import cli; cli()"]
+
+
+def _runtime_config(src: Path) -> Path:
+    """把配置里的 [data].root 改成本机/容器实际的数据根，写一份运行期配置。
+
+    ⚠️ 仓库里的 configs/cnequity.demo.toml 写的是生成它的 Mac 的绝对路径
+    （/Users/hina/.../data/cnequity-demo）。容器里没有这个目录，如果直接把
+    原配置传给 `cne backfill`，它会在容器自己的 /Users/... 下新建一个没人
+    挂载的湖 —— 命令"成功"了，但 /app/data 里的湖一条新数据都没有。
+    所以必须在运行时把 root 指到 ROOT/data/cnequity-demo（Mac 上就是原路径，
+    容器里是 /app/data/cnequity-demo，和 compose 挂载的 ./data:/app/data 一致）。
+    duckdb 路径等派生字段 load_config 会按新的 root 重新算。
+    """
+    text = src.read_text("utf-8")
+    out: list[str] = []
+    in_data = False
+    found = False
+    for line in text.splitlines():
+        stripped = line.strip()
+        if stripped.startswith("["):
+            in_data = stripped == "[data]"
+        elif in_data and stripped.split("=", 1)[0].strip() == "root":
+            line = f'root = "{DATA_ROOT}"'
+            found = True
+        out.append(line)
+    if not found:
+        raise RuntimeError(f"配置 {src} 里找不到 [data].root")
+    dest = STATE.parent / "cnequity.runtime.toml"
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(".tmp")
+    tmp.write_text("\n".join(out) + "\n", "utf-8")
+    os.replace(tmp, dest)
+    return dest
+
+
 def main() -> int:
     if not CONFIG.exists():
         _write(state="failed", error=f"找不到 cnequity 配置：{CONFIG}", finished_at=dt.datetime.now().isoformat(timespec="seconds"))
@@ -80,12 +128,17 @@ def main() -> int:
     _write(state="running", stage=None, stage_index=None, stages=list(STAGES),
            started_at=started, finished_at=None, error=None, message="开始更新低频数据",
            from_date=start, completed=[])
-    env = dict(os.environ, CNE_CONFIG=str(CONFIG))
+    try:
+        runtime_config = _runtime_config(CONFIG)
+    except Exception as exc:  # noqa: BLE001 - 后台任务必须把错误写进状态文件
+        _write(state="failed", error=f"生成运行期配置失败：{exc}", finished_at=dt.datetime.now().isoformat(timespec="seconds"))
+        return 1
+    env = dict(os.environ, CNE_CONFIG=str(runtime_config))
     t0 = time.monotonic()
     try:
         for i, (key, label) in enumerate(DATASETS):
             _write(stage=key, stage_index=i, message=f"正在更新{label}（{start} 起）")
-            cmd = [sys.executable, "-m", "cnequity.cli", "backfill", key, "--config", str(CONFIG), "--start", start]
+            cmd = _cne_cmd() + ["backfill", key, "--config", str(runtime_config), "--start", start]
             r = subprocess.run(cmd, cwd=str(ROOT), env=env, capture_output=True, text=True)
             if r.returncode != 0:
                 tail = (r.stderr or r.stdout or "").strip()[-500:]
@@ -97,8 +150,7 @@ def main() -> int:
         _write(stage="views", stage_index=len(DATASETS), message="刷新湖视图")
         from cnequity.config import load_config
         from cnequity.query.views import ensure_duckdb_views
-        cfg = load_config(str(CONFIG))
-        cfg.data_root = ROOT / "data/cnequity-demo"  # 与环境变量指向的湖一致
+        cfg = load_config(str(runtime_config))
         ensure_duckdb_views(cfg, force=True)
 
         _write(stage="snapshot", stage_index=len(DATASETS) + 1, message="重建快照")
